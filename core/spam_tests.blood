@@ -1,0 +1,50 @@
+namespace bloody.core
+
+priv const AD: str = "Get free sats now at totally-legit.example, limited offer for nostr users only!!"
+
+priv fn said(id: str, key: str, at: u64, text: str) -> Note {
+    Note { id: id.clone(), key: key.clone(), author: key.clone(), at, text: text.clone() }
+}
+
+priv fn deck(n: u64) -> Deck { Deck { name: "Home", columns: [Column { title: "c${i}" } for i in 0..n] } }
+
+test "a text said again is left out, and its author after five times" {
+    let d = deck(2)
+    d.add(1, said("early", "bot", 1, "Something else entirely"))
+    d.add(0, said("n0", "bot", 10, AD))
+    assert d.columns[0].notes.len() == 1
+    for i in 1..5u64 { d.add(0, said("n${i}", "bot", 10 + i, AD)) }
+    assert d.columns[0].notes.len() == 1 && d.columns[1].notes.len() == 1 && d.columns[0].hidden == 4
+    d.add(0, said("n5", "bot", 20, AD))
+    assert d.columns[0].notes.is_empty() && d.columns[1].notes.is_empty()
+    d.add(1, said("later", "bot", 30, "A fresh text"))
+    assert d.columns[1].notes.is_empty() && d.columns[1].hidden == 2
+}
+
+test "good mornings may repeat" {
+    let d = deck(1)
+    for i in 0..4u64 { d.add(0, said("g${i}", "k${i}", i, "GM")) }
+    assert d.columns[0].notes.len() == 4 && d.columns[0].hidden == 0
+}
+
+test "one note in two columns is no repeat" {
+    let d = deck(2)
+    d.add(0, said("a", "k", 1, AD))
+    d.add(1, said("a", "k", 1, AD))
+    assert d.columns[0].notes.len() == 1 && d.columns[1].notes.len() == 1
+}
+
+test "hashtag stuffing is left out" {
+    let d = deck(1)
+    let note = said("a", "k", 1, "x")
+    note.hashtags = MAX_HASHTAGS + 1
+    d.add(0, move note)
+    assert d.columns[0].notes.is_empty() && d.columns[0].hidden == 1
+}
+
+test "nobody fills a column alone" {
+    let d = deck(1)
+    for i in 0..9u64 { d.add(0, said("n${i}", "loud", i, "Note $i")) }
+    d.add(0, said("q", "quiet", 0, "Hello"))
+    assert d.columns[0].notes.len() == AUTHOR_NOTES + 1 && d.columns[0].notes[0].id == "n8" && d.columns[0].hidden == 4
+}

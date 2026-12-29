@@ -1,0 +1,105 @@
+/// What a note says, in the pieces a card draws.
+namespace bloody.core
+
+/// A piece of a note as its author wrote it.
+@derive(Eq)
+pub enum Piece {
+    Text(str)
+    /// Somebody mentioned, by public key in hex.
+    Person(str)
+    /// Another event the note points to.
+    Quote
+    Link(str)
+    Picture(str)
+}
+
+/// A piece of a card, from top to bottom. `ui` draws a text in one style, so links stand on lines of their own.
+@derive(Eq)
+pub enum Block {
+    Text(str)
+    Quote
+    Link { url: str, label: str }
+    Picture { url: str, label: str }
+}
+
+/// The longest a link is written out.
+priv const LABEL: u64 = 36
+
+/// Lays pieces out with the names known so far; somebody without one goes by the short key.
+pub fn blocks(pieces: Vec<Piece>, names: std.BTreeMap<str, str>) -> Vec<Block> {
+    let out: Vec<Block> = []
+    let text = ""
+    for piece in pieces {
+        match piece {
+            .Text(t) => text.push(t)
+            .Person(key) => {
+                text.push("@")
+                if names.get_view(key) is .Some(name) { text.push(name) } else { text.push(short_key(key)) }
+            }
+            .Quote => { finish(mut out, mut text); out.push(.Quote) }
+            .Link(url) => { finish(mut out, mut text); out.push(.Link { url: url.clone(), label: link_label(url) }) }
+            .Picture(url) => { finish(mut out, mut text); out.push(.Picture { url: url.clone(), label: site(url) }) }
+        }
+    }
+    finish(mut out, mut text)
+    out
+}
+
+priv fn finish(mut out: Vec<Block>, mut text: str) {
+    let whole = std.mem.take(mut text)
+    let trimmed = whole.trim()
+    if !trimmed.is_empty() { out.push(.Text(squeeze(trimmed))) }
+}
+
+/// Leaves at most one empty line in a row.
+priv fn squeeze(text: str) -> str {
+    let out = ""
+    let breaks: u64 = 0
+    for c in text.chars() {
+        if c == '\n' { breaks += 1 } else if c == ' ' || c == '\r' { if breaks > 1 { continue } } else { breaks = 0 }
+        if breaks < 3 { std.text.push_char(mut out, c) }
+    }
+    out
+}
+
+/// The host of a web address.
+pub fn site(url: str) -> str {
+    let label = url.clone()
+    for start in ["https://", "http://"] { if label.starts_with(start) { label = label[start.len()..].clone() } }
+    for i in 0..label.len() { if label.byte(i) == '/' || label.byte(i) == '?' { return label[0..i].clone() } }
+    label
+}
+
+/// A web address without its scheme and `www.`, cut to fit a card.
+pub fn link_label(url: str) -> str {
+    let rest = url.clone()
+    for start in ["https://", "http://", "www."] {
+        if rest.starts_with(start) { rest = rest[start.len()..].clone() }
+    }
+    if rest.ends_with("/") { rest = rest[0..rest.len() - 1].clone() }
+    let shown = ""
+    let n: u64 = 0
+    for c in rest.chars() {
+        if n == LABEL { return "$shown…" }
+        std.text.push_char(mut shown, c)
+        n += 1
+    }
+    shown
+}
+
+/// Whether an address ends like a picture `image` can read.
+pub fn is_picture(url: str) -> bool {
+    let path = std.text.ascii_lower_str(url)
+    let stop = path.len()
+    for i in 0..path.len() { if path.byte(i) == '?' || path.byte(i) == '#' { stop = i; break } }
+    path = path[0..stop].clone()
+    for end in [".jpg", ".jpeg", ".png", ".gif", ".webp"] { if path.ends_with(end) { return true } }
+    false
+}
+
+/// Whether an address may be handed to the desktop: a web page, on one line, not absurdly long.
+pub fn can_open(url: str) -> bool {
+    if url.len() > 2048 || !(url.starts_with("https://") || url.starts_with("http://")) { return false }
+    for i in 0..url.len() { if url.byte(i) <= 0x20 || url.byte(i) == 0x7f || url.byte(i) == '\\' { return false } }
+    true
+}

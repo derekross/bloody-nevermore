@@ -1,0 +1,45 @@
+/// Cheap signs of spam, from Nevermore's nm-trust. They stand in until there is a web of trust.
+namespace bloody.core
+
+/// More hashtags than this looks like stuffing.
+pub const MAX_HASHTAGS: u64 = 8
+/// Authors who repeat themselves this often are hidden for the session.
+pub const DUPLICATE_LIMIT: u64 = 5
+/// The most notes one author gets in a column. Nevermore has no such rule: it knows whom you trust.
+pub const AUTHOR_NOTES: u64 = 5
+/// How many different texts are remembered at once.
+priv const MOST_TEXTS: u64 = 20_000
+
+/// Spots the same text posted again and again. Short notes are exempt, so repeated "GM"s pass.
+pub struct Duplicates {
+    /// The IDs seen with each text.
+    priv seen: std.BTreeMap<str, std.BTreeSet<str>> = std.BTreeMap.new()
+    /// How often each author repeated a text.
+    priv count: std.BTreeMap<str, u64> = std.BTreeMap.new()
+}
+
+priv fn exempt(text: str) -> bool {
+    let n: u64 = 0
+    for _ in text.chars() { n += 1 }
+    n < 60 || (n < 180 && text.trim().starts_with("nostr:"))
+}
+
+/// Records a note. True if it repeats a text seen before. The same note again, as from another relay, is no repeat.
+pub fn Duplicates.observe(mut d: Duplicates, id: str, key: str, text: str) -> bool {
+    if exempt(text) { return false }
+    let said = text.trim()
+    if d.seen.len() >= MOST_TEXTS && !d.seen.contains(said) { d.seen = std.BTreeMap.new() }
+    let ids = d.seen.remove(said).unwrap_or(std.BTreeSet.new())
+    let fresh = ids.insert(id.clone())
+    let repeated = ids.len() > 1
+    let _ = d.seen.insert(move said, move ids)
+    if fresh && repeated {
+        let before: u64 = if d.count.get_view(key) is .Some(n) { n } else { 0 }
+        let _ = d.count.insert(key.clone(), before + 1)
+    }
+    repeated
+}
+
+pub fn Duplicates.is_flooding(d: Duplicates, key: str) -> bool {
+    if d.count.get_view(key) is .Some(n) { n >= DUPLICATE_LIMIT } else { false }
+}

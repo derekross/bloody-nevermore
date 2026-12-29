@@ -49,7 +49,58 @@ pub fn to_note(event: nostr.Event) -> bloody.core.Note {
         key
         at: event.created_at.secs
         text: event.content.clone()
+        pieces: pieces(event.content)
+        hashtags: hashtags_in(event)
     }
+}
+
+priv fn hashtags_in(event: nostr.Event) -> u64 {
+    let n: u64 = 0
+    for i in 0..event.tags.len() { if event.tags.at(i).name() == "t" { n += 1 } }
+    n
+}
+
+/// Takes a note's text apart.
+pub fn pieces(text: str) -> Vec<bloody.core.Piece> {
+    let out: Vec<bloody.core.Piece> = []
+    let plain = ""
+    let tokens = nostr.tokenize(text, hashtags: false)
+    while tokens.next() is .Some(token) {
+        let special: Option<bloody.core.Piece> = match token {
+            .Text(t) => { plain.push(t); .None }
+            .Hashtag(t) => { plain.push("#$t"); .None }
+            .LineBreak => { plain.push("\n"); .None }
+            .Whitespace => { plain.push(" "); .None }
+            .Url(url) => {
+                let address = url.as_str().to_owned()
+                if bloody.core.is_picture(address) { .Some(.Picture(address)) }
+                else if bloody.core.can_open(address) { .Some(.Link(address)) }
+                else { plain.push(address); .None }
+            }
+            .Nostr(.PublicKey(key)) => .Some(.Person(key.to_hex()))
+            .Nostr(.Profile(p)) => .Some(.Person(p.pubkey.to_hex()))
+            .Nostr(_) => .Some(.Quote)
+        }
+        if move special is .Some(piece) {
+            if !plain.is_empty() { out.push(.Text(std.mem.take(mut plain))) }
+            out.push(move piece)
+        }
+    }
+    if !plain.is_empty() { out.push(.Text(move plain)) }
+    out
+}
+
+/// Everybody a card names: its author, and those it mentions.
+priv fn people(event: nostr.Event) -> Vec<nostr.PublicKey> {
+    let keys: Vec<nostr.PublicKey> = [event.pubkey]
+    for entity in nostr.nip27.mentions(event.content) {
+        match entity {
+            .PublicKey(key) => keys.push(key)
+            .Profile(p) => keys.push(p.pubkey)
+            _ => {}
+        }
+    }
+    keys
 }
 
 /// The name a profile goes by, if it has one.
@@ -84,7 +135,7 @@ priv fn follow_until(column: u64, source: Source, inbox: std.sync.Mutex<Vec<News
         let deadline = std.sys.Clock.now().saturating_add(PATIENCE)
         match events.next(.Some(deadline))? {
             .Some(.Event { event, .. }) => {
-                if known.insert(event.pubkey) { unnamed.push(event.pubkey) }
+                for key in people(event) { if known.insert(key) { unnamed.push(key) } }
                 post(inbox, .Arrived { column, note: to_note(event) })
             }
             .Some(.CaughtUp) => post(inbox, .Status { column, text: "" })

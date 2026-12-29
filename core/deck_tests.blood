@@ -46,6 +46,15 @@ test "notes are kept newest first, each once" {
     assert d.columns[0].notes[0].id == "c" && d.columns[0].notes[1].id == "b" && d.columns[0].notes[2].id == "a"
 }
 
+test "a name reaches the notes that mention it" {
+    let d = deck_of(1)
+    let note = Note { id: "a", key: "kb", author: "kb", at: 1, text: "", pieces: [.Text("Hi "), .Person("ka")] }
+    d.add(0, move note)
+    assert d.columns[0].notes[0].blocks[0] == Block.Text("Hi @ka")
+    d.name_author("ka", "Ada")
+    assert d.columns[0].notes[0].blocks[0] == Block.Text("Hi @Ada") && d.columns[0].notes[0].author == "kb"
+}
+
 test "a full column drops its oldest note" {
     let d = deck_of(1)
     for i in 0..COLUMN_NOTES + 5 { d.add(0, note("n${i}", 100 + i)) }

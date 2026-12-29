@@ -11,6 +11,12 @@ pub struct Note {
     /// Seconds since 1970.
     pub at: u64
     pub text: str
+    /// The text taken apart. Left empty, the card shows [[Note.text]] as it is.
+    pub pieces: Vec<Piece> = []
+    /// What the card draws. The deck fills it in.
+    pub blocks: Vec<Block> = []
+    /// How many hashtags the note is filed under.
+    pub hashtags: u64 = 0
 }
 
 pub struct Column {
@@ -19,6 +25,8 @@ pub struct Column {
     pub notes: Vec<Note> = []
     /// Shown under the title, such as why nothing is coming. Empty when all is well.
     pub status: str = ""
+    /// How many notes were left out as likely spam.
+    pub hidden: u64 = 0
 }
 
 /// `ui` has no sideways scrolling, so the deck moves by whole columns: `first` is the leftmost one shown.
@@ -29,6 +37,7 @@ pub struct Deck {
     pub focus: u64 = 0
     /// Names by public key.
     pub names: std.BTreeMap<str, str> = std.BTreeMap.new()
+    pub repeats: Duplicates = Duplicates {}
 }
 
 /// The most notes a column keeps.
@@ -57,27 +66,68 @@ pub fn Deck.show(mut d: Deck, column: u64, fitting: u64) {
 }
 
 /// Puts a note in its place by time. A note already there is dropped, and so is the oldest past [[COLUMN_NOTES]].
+/// Likely spam is counted instead of shown.
 pub fn Deck.add(mut d: Deck, column: u64, move note: Note) {
     if column >= d.columns.len() { return }
-    if d.names.get_view(note.key) is .Some(name) { note.author = name.to_owned() }
-    let place = d.columns[column].notes.len()
-    for i in 0..d.columns[column].notes.len() {
-        if d.columns[column].notes[i].id == note.id { return }
-        if place == d.columns[column].notes.len() && d.columns[column].notes[i].at < note.at { place = i }
+    for i in 0..d.columns[column].notes.len() { if d.columns[column].notes[i].id == note.id { return } }
+    let repeated = d.repeats.observe(note.id, note.key, note.text)
+    if d.repeats.is_flooding(note.key) {
+        d.columns[column].hidden += 1
+        for c in 0..d.columns.len() { d.columns[c].drop_author(note.key) }
+        return
     }
-    if place >= COLUMN_NOTES { return }
-    d.columns[column].notes.insert(place, move note) catch { std.NotFound {} => return }
-    if d.columns[column].notes.len() > COLUMN_NOTES { d.columns[column].notes.truncate(COLUMN_NOTES) }
+    if repeated || note.hashtags > MAX_HASHTAGS { d.columns[column].hidden += 1; return }
+    if d.names.get_view(note.key) is .Some(name) { note.author = name.to_owned() }
+    if note.pieces.is_empty() { note.pieces.push(.Text(note.text.clone())) }
+    note.blocks = blocks(note.pieces, d.names)
+    let key = note.key.clone()
+    d.columns[column].place(move note)
+    d.columns[column].thin_out(key)
 }
 
-/// Names an author on every card they have, and on those still to come.
+priv fn Column.place(mut c: Column, move note: Note) {
+    let place = c.notes.len()
+    for i in 0..c.notes.len() { if c.notes[i].at < note.at { place = i; break } }
+    if place >= COLUMN_NOTES { return }
+    c.notes.insert(place, move note) catch { std.NotFound {} => return }
+    if c.notes.len() > COLUMN_NOTES { c.notes.truncate(COLUMN_NOTES) }
+}
+
+/// Keeps the newest [[AUTHOR_NOTES]] of an author.
+priv fn Column.thin_out(mut c: Column, key: str) {
+    let mine: u64 = 0
+    for i in 0..c.notes.len() {
+        if c.notes[i].key != key { continue }
+        mine += 1
+        if mine > AUTHOR_NOTES {
+            let _ = c.notes.remove(i) catch { std.NotFound {} => return }
+            c.hidden += 1
+            return
+        }
+    }
+}
+
+/// Takes away everything from an author.
+priv fn Column.drop_author(mut c: Column, key: str) {
+    let i: u64 = 0
+    while i < c.notes.len() {
+        if c.notes[i].key != key { i += 1; continue }
+        let _ = c.notes.remove(i) catch { std.NotFound {} => return }
+        c.hidden += 1
+    }
+}
+
+/// Names somebody on every card they wrote or are mentioned on, and on those still to come.
 pub fn Deck.name_author(mut d: Deck, move key: str, move name: str) {
+    let _ = d.names.insert(key.clone(), name.clone())
     for c in 0..d.columns.len() {
         for n in 0..d.columns[c].notes.len() {
             if d.columns[c].notes[n].key == key { d.columns[c].notes[n].author = name.clone() }
+            if d.columns[c].notes[n].pieces.contains(Piece.Person(key.clone())) {
+                d.columns[c].notes[n].blocks = blocks(d.columns[c].notes[n].pieces, d.names)
+            }
         }
     }
-    let _ = d.names.insert(move key, move name)
 }
 
 pub fn Deck.set_status(mut d: Deck, column: u64, move text: str) {

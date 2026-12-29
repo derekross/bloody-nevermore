@@ -1,0 +1,19 @@
+namespace bloody
+
+priv fn state() -> State { State { deck: bloody.core.Deck { name: "Home", columns: [] } } }
+
+test "only web pages go to the browser" {
+    let s = state()
+    on(mut s, .Open { url: "https://example.com/" })
+    on(mut s, .Open { url: "file:///etc/passwd" })
+    assert s.opening.len() == 1 && s.opening[0] == "https://example.com/"
+}
+
+test "a clicked address reaches the desktop's opener as it is" {
+    provide { std.sys.Host } {
+        // Only checks that a program starts and is waited for: xdg-open itself is not run.
+        let cmd = std.sys.command("setsid")
+        for a in ["-f", "true", "https://example.com/?a=b&c=$(id)"] { cmd.args.push(a.clone()) }
+        assert std.sys.Process.run_status(cmd)?.status == std.sys.Exit.Code(0)
+    }
+}

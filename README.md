@@ -13,7 +13,8 @@
 
 - It reads: four hashtag columns, live from public relays, with no account.
 - It cannot sign in, sign or publish yet.
-- Nothing is filtered yet. The columns show whatever the relays send, spam and abuse included.
+- It hides repeated texts, hashtag stuffing, and all but the newest five notes of an author in a column. There is no web
+  of trust yet, so spam and abuse still get through.
 - No pictures, and emoji, Chinese, Japanese and Korean show as boxes for now.
 - Tried on Linux only.
 - Blood is young. Its TLS and cryptography, and those of the Nostr library used here, are unaudited.

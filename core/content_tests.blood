@@ -1,0 +1,42 @@
+namespace bloody.core
+
+test "text runs on through a mention and stops at a link" {
+    let names: std.BTreeMap<str, str> = std.BTreeMap.new()
+    let _ = names.insert("aa", "Ada")
+    let got = blocks([.Text("Thanks "), .Person("aa"), .Text(" and "), .Person("0123456789"), .Text(", see\n"), .Link("https://www.example.com/a/"), .Text("\n\nBye")], names)
+    assert got.len() == 3
+    assert got[0] == Block.Text("Thanks @Ada and @01234567, see")
+    assert got[1] == Block.Link { url: "https://www.example.com/a/", label: "example.com/a" }
+    assert got[2] == Block.Text("Bye")
+}
+
+test "a note of nothing but spaces draws nothing" {
+    assert blocks([.Text(" \n ")], std.BTreeMap.new()).is_empty()
+}
+
+test "long links are cut between characters" {
+    let label = link_label("https://example.com/äöüäöüäöüäöüäöüäöüäöüäöüäöüäöüäöüäöü")
+    let n: u64 = 0
+    for _ in label.chars() { n += 1 }
+    assert n == 37 && label.ends_with("…")
+}
+
+test "pictures are told by their ending" {
+    assert is_picture("https://x.example/A.JPG") && is_picture("https://x.example/a.webp?w=3#top")
+    assert !is_picture("https://x.example/a.mp4") && !is_picture("https://x.example/jpg")
+}
+
+test "only plain web addresses reach the desktop" {
+    assert can_open("https://example.com/a?b=c") && can_open("http://example.com")
+    for bad in ["", "file:///etc/passwd", "javascript:alert(1)", "--help", "https://a b", "https://a\nb", "https://a\\b", "ssh://x"] {
+        assert !can_open(bad)
+    }
+}
+
+test "empty lines do not pile up" {
+    assert blocks([.Text("a\n\n \n\nb\nc")], std.BTreeMap.new())[0] == Block.Text("a\n\nb\nc")
+}
+
+test "a picture is named by its site" {
+    assert blocks([.Picture("https://x.example/a/b.png")], std.BTreeMap.new())[0] == Block.Picture { url: "https://x.example/a/b.png", label: "x.example" }
+}

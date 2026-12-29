@@ -1,17 +1,21 @@
 namespace bloody
 
-@derive(Copy, Eq)
+@derive(Eq)
 pub enum Msg {
     Next { fitting: u64 }
     Prev { fitting: u64 }
     /// Time to collect what the relays sent.
     Tick
+    /// Show an address in the browser.
+    Open { url: str }
 }
 
 pub struct State {
     pub deck: bloody.core.Deck
     /// Seconds since 1970, for the age of notes.
     pub now: u64 = 0
+    /// Addresses on their way to the browser.
+    pub opening: Vec<str> = []
 }
 
 /// `ui` cannot be woken from another task, so the window looks for news this often.
@@ -24,6 +28,7 @@ priv const LINE: u32 = 0x241d2e
 priv const TEXT: u32 = 0xece6f3
 priv const MUTED: u32 = 0xa89eb6
 priv const ACCENT: u32 = 0x9a5cff
+priv const LINK: u32 = 0xc4a2ff
 
 pub fn draw(s: State, mut v: ui.View<Msg>) {
     let fitting = bloody.core.columns_fitting(v.width())
@@ -55,8 +60,12 @@ priv fn draw_column(c: bloody.core.Column, i: u64, focused: bool, now: u64, mut 
     let who = v.style(ui.Style { color: .Some(ui.Color.from_rgb(ACCENT, 1.0)), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
     let when = v.style(ui.Style { color: .Some(ui.Color.from_rgb(MUTED, 1.0)), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
     let body = v.style(ui.Style { color: .Some(ui.Color.from_rgb(TEXT, 1.0)), font: ui.Font.sized(14.0, ui.FACE_REGULAR) })
+    let link = v.style(ui.Style { color: .Some(ui.Color.from_rgb(LINK, 1.0)), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
     v.col_ix(i, ui.Box { h: .Fill, style: frame }) { mut v =>
-        v.row("head", ui.Box { style: head }) { mut v => v.text("title", c.title, title) }
+        v.row("head", ui.Box { style: head, align: .Center }) { mut v =>
+            v.text("title", c.title, title)
+            if c.hidden > 0 { v.space(); v.text("hidden", "${c.hidden} hidden", when) }
+        }
         if !c.status.is_empty() { v.row("status", ui.Box { style: card }) { mut v => v.text("why", c.status, when) } }
         v.scroll("notes", ui.Box { h: .Fill }) { mut v =>
             for n in 0..c.notes.len() {
@@ -66,10 +75,26 @@ priv fn draw_column(c: bloody.core.Column, i: u64, focused: bool, now: u64, mut 
                         v.space()
                         v.text("when", bloody.core.age(c.notes[n].at, now), when)
                     }
-                    v.text("text", c.notes[n].text, body)
+                    for b in 0..c.notes[n].blocks.len() {
+                        v.col_ix(b, ui.Box {}) { mut v =>
+                            match c.notes[n].blocks[b] {
+                                .Text(text) => v.text("text", text, body)
+                                .Quote => v.text("quote", "Quotes another note", when)
+                                .Link { url, label } => draw_link(mut v, label, url, link)
+                                .Picture { url, label } => draw_link(mut v, "Picture on $label", url, link)
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
+}
+
+priv fn draw_link(mut v: ui.View<Msg>, label: str, url: str, style: ui.StyleId) {
+    v.row("link", ui.Box { w: .Hug }) { mut v =>
+        v.text("label", label, style)
+        v.on_click(.Open { url: url.clone() })
     }
 }
 
@@ -79,6 +104,7 @@ pub fn on(mut s: State, msg: Msg) {
         .Next { fitting } => s.deck.show(s.deck.focus + 1, fitting)
         .Prev { fitting } => if s.deck.focus > 0 { s.deck.show(s.deck.focus - 1, fitting) }
         .Tick => {}
+        .Open { url } => if bloody.core.can_open(url) { s.opening.push(url.clone()) }
     }
 }
 
@@ -94,7 +120,7 @@ priv fn empty_deck(sources: Vec<bloody.feed.Source>) -> bloody.core.Deck {
 }
 
 /// Shows the deck until its window is closed. Gives 2 if no window could be opened.
-priv fn show(move state: State, inbox: std.sync.Mutex<Vec<bloody.feed.News>>) -> u8 needs { ui.WindowHost, std.sys.Clock } {
+priv fn show(move state: State, inbox: std.sync.Mutex<Vec<bloody.feed.News>>, links: std.sync.Mutex<Vec<str>>) -> u8 needs { ui.WindowHost, std.sys.Clock } {
     let window = ui.Window.open(1280.0, 800.0, "Bloody Nevermore", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !window.is_open() { return 2 }
     defer window.close()
@@ -114,9 +140,32 @@ priv fn show(move state: State, inbox: std.sync.Mutex<Vec<bloody.feed.News>>) ->
             cmds.after(std.time.millis(TICK_MS), .Tick)
         }
         on(mut s, msg)
+        if !s.opening.is_empty() {
+            let asked = std.mem.take(mut s.opening)
+            links.with { mut list => for url in asked { list.push(url.clone()) } }
+        }
         move cmds
     }
     0
+}
+
+/// Hands an address to the desktop. `ui.desktop` cannot do that on Linux; `setsid -f` returns at once and keeps the
+/// browser out of this program's hands.
+priv fn browse(url: str) needs { std.sys.Process } {
+    let cmd = std.sys.command("setsid")
+    for a in ["-f", "xdg-open", url.clone()] { cmd.args.push(a.clone()) }
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    let _ = try std.sys.Process.run_status(cmd)
+}
+
+/// Opens what was clicked until `stop` is set. The window's callbacks may not start programs, so this runs beside it.
+priv fn follow_links(links: std.sync.Mutex<Vec<str>>, stop: std.sync.Atomic<bool>) needs { std.sys.Clock, std.sys.Process } {
+    while !stop.load(.Acquire) {
+        let asked: Vec<str> = links.with { mut list => std.mem.take(mut list) }
+        for url in asked { browse(url) }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
 }
 
 /// `BLOODY_SETTLE=1` waits before the first frame: a headless picture has only one.
@@ -129,6 +178,8 @@ pub fn main() -> u8 fails { nostr.client.Error } {
         let columns = sources()
         let inbox: std.sync.Mutex<Vec<bloody.feed.News>> = std.sync.Mutex.new([])
         defer { let _ = inbox.into_inner() }
+        let links: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new([])
+        defer { let _ = links.into_inner() }
         let stop = std.sync.Atomic.new(false)
         nostr.client.run(relays: bloody.feed.RELAYS) { client =>
             provide { nostr.client.Live(client) } {
@@ -137,10 +188,11 @@ pub fn main() -> u8 fails { nostr.client.Error } {
                     for i in 0..columns.len() {
                         followers.push_linear(fork { bloody.feed.follow(i, columns[i], inbox, stop) })
                     }
+                    followers.push_linear(fork { follow_links(links, stop) })
                     let state = State { deck: empty_deck(columns), now: bloody.feed.unix_now() }
                     std.sys.Clock.sleep(std.time.seconds(settle_seconds()))
                     bloody.feed.collect(mut state.deck, inbox)
-                    let code = show(move state, inbox)
+                    let code = show(move state, inbox, links)
                     stop.store(true, .Release)
                     followers.drain_with { move f => f.join_ok() }
                     code

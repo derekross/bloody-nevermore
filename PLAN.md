@@ -38,7 +38,7 @@ Each as its own package, so other Blood programs can use it. Blood takes no outs
 
 1. **Deck.** Columns, focus, Gothic colours. *Works.*
 2. **Reading.** bloodstr client, profiles, a public feed. No account, nothing signed.
-   *Started: hashtag columns and names. To do: pictures, links, mentions, threads, choosing columns.*
+   *Started: hashtag columns, names, links, mentions, and the cheap spam rules of nm-trust. To do: pictures, quoted notes, threads, choosing columns.*
 3. **Store.** Columns paint from disk first.
 4. **Sign-in.** NIP-46 only, as in Nevermore: no nsec, ever. Needs the Secret Service package.
 5. **Writing.** Notes, replies (kind 1111 only), reactions, reposts. Every signature shown first.

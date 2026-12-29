@@ -39,3 +39,15 @@ test "a column follows its relays until it is told to stop" {
         assert inbox.with { mut list => list.len() } == 1
     }
 }
+
+test "a note is taken apart" {
+    let key = "npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg"
+    let got = pieces("GM nostr:$key #nostr\nhttps://x.example/a.png https://x.example/b, ftp://x.example/c")
+    assert got.len() == 7
+    assert got[0] == bloody.core.Piece.Text("GM ")
+    assert got[1] is .Person(hex) && hex.starts_with("7e7e9c42")
+    assert got[2] == bloody.core.Piece.Text(" #nostr\n")
+    assert got[3] == bloody.core.Piece.Picture("https://x.example/a.png")
+    assert got[5] == bloody.core.Piece.Link("https://x.example/b")
+    assert got[6] == bloody.core.Piece.Text(", ftp://x.example/c")
+}
