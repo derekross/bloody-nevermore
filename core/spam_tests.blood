@@ -6,7 +6,7 @@ priv fn said(id: str, key: str, at: u64, text: str) -> Note {
     Note { id: id.clone(), key: key.clone(), author: key.clone(), at, text: text.clone() }
 }
 
-priv fn deck(n: u64) -> Deck { Deck { name: "Home", columns: [Column { title: "c${i}" } for i in 0..n] } }
+priv fn deck(n: u64) -> Deck { Deck { name: "Home", columns: [Column { id: i, title: "c${i}" } for i in 0..n] } }
 
 test "a text said again is left out, and its author after five times" {
     let d = deck(2)

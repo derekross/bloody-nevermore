@@ -7,8 +7,8 @@ pub enum Piece {
     Text(str)
     /// Somebody mentioned, by public key in hex.
     Person(str)
-    /// Another event the note points to.
-    Quote
+    /// Another event the note points to, by ID in hex. Empty for an article, which has an address instead.
+    Quote(str)
     Link(str)
     Picture(str)
 }
@@ -17,13 +17,37 @@ pub enum Piece {
 @derive(Eq)
 pub enum Block {
     Text(str)
-    Quote
+    Quote(str)
     Link { url: str, label: str }
     Picture { url: str, label: str }
 }
 
 /// The longest a link is written out.
 priv const LABEL: u64 = 36
+/// The most characters of a quoted note that are shown.
+priv const EXCERPT: u64 = 280
+
+/// A quoted note in short, as one text: a card in a card has no room for its pictures and links.
+pub fn excerpt(pieces: Vec<Piece>, names: std.BTreeMap<str, str>) -> str {
+    let whole = ""
+    for block in blocks(pieces, names) {
+        if !whole.is_empty() { whole.push("\n") }
+        match block {
+            .Text(text) => whole.push(text)
+            .Quote(_) => whole.push("[quotes another note]")
+            .Link { label, .. } => whole.push(label)
+            .Picture { label, .. } => whole.push("[picture on $label]")
+        }
+    }
+    let out = ""
+    let n: u64 = 0
+    for c in whole.chars() {
+        if n == EXCERPT { return "$out…" }
+        std.text.push_char(mut out, c)
+        n += 1
+    }
+    out
+}
 
 /// Lays pieces out with the names known so far; somebody without one goes by the short key.
 pub fn blocks(pieces: Vec<Piece>, names: std.BTreeMap<str, str>) -> Vec<Block> {
@@ -36,7 +60,7 @@ pub fn blocks(pieces: Vec<Piece>, names: std.BTreeMap<str, str>) -> Vec<Block> {
                 text.push("@")
                 if names.get_view(key) is .Some(name) { text.push(name) } else { text.push(short_key(key)) }
             }
-            .Quote => { finish(mut out, mut text); out.push(.Quote) }
+            .Quote(id) => { finish(mut out, mut text); out.push(.Quote(id.clone())) }
             .Link(url) => { finish(mut out, mut text); out.push(.Link { url: url.clone(), label: link_label(url) }) }
             .Picture(url) => { finish(mut out, mut text); out.push(.Picture { url: url.clone(), label: site(url) }) }
         }

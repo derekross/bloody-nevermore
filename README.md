@@ -5,16 +5,16 @@
 [Nevermore](https://github.com/derekross/nevermore), the Nostr client built around columns, being ported to
 [Blood](https://blood-lang.org).
 
-![Four columns of notes, side by side](film/columns.png)
+![Four columns of notes, side by side](docs/columns.png)
 
 *The real window, with made-up notes.*
 
 ## Early preview
 
-- It reads: four hashtag columns, live from public relays, with no account.
+- It reads: columns of hashtags and people, quoted notes and threads, live from public relays, with no account.
 - It cannot sign in, sign or publish yet.
-- It hides repeated texts, hashtag stuffing, and all but the newest five notes of an author in a column. There is no web
-  of trust yet, so spam and abuse still get through.
+- Hashtag columns leave out repeated texts, hashtag stuffing, and all but the newest five notes of an author. There is
+  no web of trust yet, so spam and abuse still get through.
 - Pictures load when you click them, never before: loading one shows its site your address.
 - Emoji, Chinese, Japanese and Korean show as boxes for now.
 - Tried on Linux only.
@@ -33,8 +33,13 @@ blood test
 blood run bloody.main
 ```
 
-Left and Right move between columns. Links open in your browser, through `xdg-open`. `blood run bloody.demo.main` opens the same window with the made-up notes and
-asks no relay.
+- Left and Right move between columns, with Shift they move the column itself.
+- "Add a column" takes a hashtag or an npub, the × closes one. The list is kept in `~/.config/bloody-nevermore/columns`,
+  one a line.
+- A click on a note, or on a quoted one, opens its thread in a column beside it. Escape closes the thread.
+- Links open in your browser, through `xdg-open`.
+
+`blood run bloody.demo.main` opens the same window with the made-up notes and asks no relay.
 
 For a picture without a window, which waits 8 seconds for the relays first:
 

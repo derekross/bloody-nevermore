@@ -2,7 +2,7 @@ namespace bloody.core
 
 priv fn deck_of(n: u64) -> Deck {
     let columns: Vec<Column> = []
-    for i in 0..n { columns.push(Column { title: "c${i}", notes: [] }) }
+    for i in 0..n { columns.push(Column { id: i, title: "c${i}" }) }
     Deck { name: "Home", columns }
 }
 
@@ -82,4 +82,50 @@ test "a column that is not there takes nothing" {
 test "ages are short" {
     assert age(100, 100) == "now" && age(200, 100) == "now"
     assert age(0, 300) == "5m" && age(0, 7200) == "2h" && age(0, 200_000) == "2d"
+}
+
+test "columns open, move and close" {
+    let d = Deck { name: "Home", columns: [] }
+    let a = d.open(0, Column { title: "a" })
+    let c = d.open(9, Column { title: "c" })
+    let b = d.open(1, Column { title: "b" })
+    assert a != b && b != c && d.find(b) == .Some(1) && d.find(c) == .Some(2)
+    d.show(2, 2)
+    d.shift(true, 2)
+    assert d.find(c) == .Some(1) && d.focus == 1
+    d.shift(true, 2)
+    d.shift(true, 2)
+    assert d.find(c) == .Some(0) && d.focus == 0 && d.first == 0
+    d.show(2, 2)
+    d.close(b, 2)
+    assert d.columns.len() == 2 && d.focus == 1 && d.first == 0
+    d.close(a, 2)
+    d.close(c, 2)
+    d.close(c, 2)
+    assert d.columns.is_empty() && d.focus == 0 && d.find(a) == .None
+    assert d.open(0, Column { title: "new" }) > b
+}
+
+test "a thread reads oldest first and keeps every note of an author" {
+    let d = Deck { name: "Home", columns: [] }
+    let id = d.open(0, Column { title: "Thread", focus: "n3" })
+    for at in [5u64, 1, 9, 3, 7, 2, 8] { d.add(id, Note { id: "n${at}", key: "k", author: "k", at, text: "text" }) }
+    assert d.columns[0].notes.len() == 7 && d.columns[0].notes[0].id == "n1" && d.columns[0].notes[6].id == "n9"
+}
+
+test "a quoted note gets its names whenever they come" {
+    let d = deck_of(1)
+    d.name_author("kb", "Bea")
+    d.quote("q", Quoted { key: "ka", author: "ka", pieces: [.Text("Hi "), .Person("kb"), .Person("ka")] })
+    assert d.quoted.get_view("q") is .Some(before) && before.text == "Hi @Bea@ka" && before.author == "ka"
+    d.name_author("ka", "Ada")
+    assert d.quoted.get_view("q") is .Some(after) && after.text == "Hi @Bea@Ada" && after.author == "Ada"
+}
+
+test "a person's column takes their name" {
+    let d = Deck { name: "Home", columns: [] }
+    let _ = d.open(0, Column { title: "ka", person: "ka" })
+    d.name_author("ka", "Ada")
+    let _ = d.open(1, Column { title: "ka", person: "ka" })
+    assert d.columns[0].title == "Ada" && d.columns[1].title == "Ada"
 }

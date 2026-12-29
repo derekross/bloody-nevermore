@@ -33,3 +33,91 @@ test "a clicked address reaches the desktop's opener as it is" {
         assert std.sys.Process.run_status(cmd)?.status == std.sys.Exit.Code(0)
     }
 }
+
+priv fn reading() -> State {
+    let s = state()
+    open(mut s, 0, .Hashtag("nostr"))
+    open(mut s, 1, .Hashtag("bitcoin"))
+    s
+}
+
+test "a thread opens beside its column and closes again" {
+    let s = reading()
+    let (a, b) = ("aa".repeat(32), "bb".repeat(32))
+    let first = s.deck.columns[0].id
+    on(mut s, .Thread { from: first, id: a.clone(), fitting: 4 })
+    assert s.deck.columns.len() == 3 && s.deck.focus == 1 && s.deck.columns[1].focus == a
+    // From the thread, one more; from the first column, only the new one.
+    on(mut s, .Thread { from: s.deck.columns[1].id, id: b.clone(), fitting: 4 })
+    assert s.deck.columns.len() == 4 && s.deck.focus == 2
+    on(mut s, .Thread { from: first, id: b.clone(), fitting: 4 })
+    assert s.deck.columns.len() == 3 && s.deck.columns[1].focus == b && s.deck.focus == 1
+    on(mut s, .Thread { from: first, id: "nonsense", fitting: 4 })
+    assert s.deck.columns.len() == 3
+    on(mut s, .Back { fitting: 4 })
+    assert s.deck.columns.len() == 2 && !s.changed
+    // Escape closes nothing but threads.
+    on(mut s, .Back { fitting: 4 })
+    assert s.deck.columns.len() == 2
+}
+
+test "columns are added once, and nonsense is refused" {
+    let s = reading()
+    on(mut s, .Adding)
+    on(mut s, .Typing { text: "two words" })
+    on(mut s, .Add { fitting: 4 })
+    assert s.adding && !s.trouble.is_empty() && s.deck.columns.len() == 2
+    on(mut s, .Typing { text: "#Ravens" })
+    on(mut s, .Add { fitting: 4 })
+    assert !s.adding && s.changed && s.deck.columns.len() == 3 && s.deck.focus == 2 && s.deck.columns[2].title == "#ravens"
+    on(mut s, .Adding)
+    on(mut s, .Typing { text: "nostr" })
+    on(mut s, .Add { fitting: 4 })
+    assert s.deck.columns.len() == 3 && s.deck.focus == 0
+}
+
+test "the list of columns is kept, threads left out" {
+    provide { std.sys.Host } {
+        let dir = std.testing.TempDir.new()?
+        defer { let _ = try dir.close() }
+        let path = "${dir.path()}/new/columns"
+        assert load(path).len() == 4
+        let s = reading()
+        on(mut s, .Thread { from: s.deck.columns[0].id, id: "aa".repeat(32), fitting: 4 })
+        save(path, s.deck)?
+        let back = load(path)
+        assert back.len() == 2 && back[0].spec() == "#nostr" && back[1].spec() == "#bitcoin"
+        save(path, bloody.core.Deck { name: "Home", columns: [] })?
+        assert load(path).is_empty()
+    }
+}
+
+test "a click on a link opens the link, one beside it the thread" {
+    let s = reading()
+    let id = s.deck.columns[0].id
+    let note = "cc".repeat(32)
+    s.deck.add(id, bloody.core.Note { id: note.clone(), key: "k", author: "k", at: 1, text: "", pieces: [.Text("See"), .Link("https://example.com/")] })
+    let w = ui.Scene.open<Msg>(256, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let card = ui.key("root").child("columns").index(id).child("notes").child(note)
+    w.input_with(mut s, .Activate { id: card.index(1).child("link") }, draw, handle)
+    assert s.opening.len() == 1 && s.deck.columns.len() == 2
+    w.input_with(mut s, .Activate { id: card }, draw, handle)
+    assert s.deck.columns.len() == 3 && s.deck.columns[1].focus == note
+    w.input_with(mut s, .Key { key: .Escape }, draw, handle)
+    assert s.deck.columns.len() == 2
+}
+
+test "a column can be added from the keyboard" {
+    let s = reading()
+    let w = ui.Scene.open<Msg>(256, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: ui.key("root").child("bar").child("add") }, draw, handle)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Commit { text: "ravens" }, draw, handle)
+    assert s.typed == "ravens"
+    w.input_with(mut s, .Key { key: .Enter }, draw, handle)
+    assert !s.adding && s.deck.columns.len() == 3 && s.deck.columns[2].spec == "#ravens"
+}

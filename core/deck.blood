@@ -19,8 +19,25 @@ pub struct Note {
     pub hashtags: u64 = 0
 }
 
+/// A note that others quote.
+pub struct Quoted {
+    pub key: str
+    pub author: str
+    pub pieces: Vec<Piece>
+    /// The text in short, with the names known so far.
+    pub text: str = ""
+}
+
 pub struct Column {
+    /// Never used again once the column is closed, so late news for it finds nobody.
+    pub id: u64 = 0
     pub title: str
+    /// What the column shows, as written in the list of columns. Empty if it is not kept, as for a thread.
+    pub spec: str = ""
+    /// The note a thread was opened at. Threads read oldest first.
+    pub focus: str = ""
+    /// Whose notes these are, by public key. Empty for a column of many people.
+    pub person: str = ""
     /// Newest first.
     pub notes: Vec<Note> = []
     /// Shown under the title, such as why nothing is coming. Empty when all is well.
@@ -38,6 +55,59 @@ pub struct Deck {
     /// Names by public key.
     pub names: std.BTreeMap<str, str> = std.BTreeMap.new()
     pub repeats: Duplicates = Duplicates {}
+    /// Quoted notes that have been found, by ID.
+    pub quoted: std.BTreeMap<str, Quoted> = std.BTreeMap.new()
+    /// The ID of the next column [[Deck.open]] adds.
+    pub next_id: u64 = 1
+}
+
+pub fn Column.is_thread(c: Column) -> bool { !c.focus.is_empty() }
+
+/// Whether the spam rules apply. Somebody whose column was opened, or a thread, was asked for.
+priv fn Column.is_filtered(c: Column) -> bool { c.focus.is_empty() && c.person.is_empty() }
+
+/// Where the column with this ID is.
+pub fn Deck.find(d: Deck, id: u64) -> Option<u64> {
+    for i in 0..d.columns.len() { if d.columns[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Puts a column at `place`, or last if that is past the end, and gives its new ID.
+pub fn Deck.open(mut d: Deck, place: u64, move column: Column) -> u64 {
+    let id = d.next_id
+    d.next_id += 1
+    column.id = id
+    if !column.person.is_empty() && d.names.get_view(column.person) is .Some(name) { column.title = name.to_owned() }
+    let at = if place > d.columns.len() { d.columns.len() } else { place }
+    d.columns.insert(at, move column) catch { std.NotFound {} => {} }
+    id
+}
+
+/// Takes a column away. The focus stays on its column, or goes to the one before if that is gone.
+pub fn Deck.close(mut d: Deck, id: u64, fitting: u64) {
+    let .Some(at) = d.find(id) else { return }
+    let _ = d.columns.remove(at) catch { std.NotFound {} => return }
+    if d.columns.is_empty() { d.focus = 0; d.first = 0; return }
+    if d.first > 0 && d.first + fitting > d.columns.len() { d.first -= 1 }
+    let focus = if d.focus >= at && d.focus > 0 { d.focus - 1 } else { d.focus }
+    d.show(focus, fitting)
+}
+
+/// Swaps the focused column with its neighbour, and keeps the focus on it.
+pub fn Deck.shift(mut d: Deck, left: bool, fitting: u64) {
+    let from = d.focus
+    if d.columns.is_empty() || (left && from == 0) || (!left && from + 1 >= d.columns.len()) { return }
+    let to = if left { from - 1 } else { from + 1 }
+    let column = d.columns.remove(from) catch { std.NotFound {} => return }
+    d.columns.insert(to, move column) catch { std.NotFound {} => return }
+    d.show(to, fitting)
+}
+
+/// Keeps a quoted note for the cards that quote it.
+pub fn Deck.quote(mut d: Deck, move id: str, move note: Quoted) {
+    if d.names.get_view(note.key) is .Some(name) { note.author = name.to_owned() }
+    note.text = excerpt(note.pieces, d.names)
+    let _ = d.quoted.insert(move id, move note)
 }
 
 /// The most notes a column keeps.
@@ -65,29 +135,43 @@ pub fn Deck.show(mut d: Deck, column: u64, fitting: u64) {
     if d.focus >= d.first + fitting { d.first = d.focus + 1 - fitting }
 }
 
-/// Puts a note in its place by time. A note already there is dropped, and so is the oldest past [[COLUMN_NOTES]].
-/// Likely spam is counted instead of shown.
-pub fn Deck.add(mut d: Deck, column: u64, move note: Note) {
-    if column >= d.columns.len() { return }
+/// Puts a note in its place by time, in the column with this ID. A note already there is dropped, and so is the oldest
+/// past [[COLUMN_NOTES]]. Likely spam is counted instead of shown.
+pub fn Deck.add(mut d: Deck, id: u64, move note: Note) {
+    let .Some(column) = d.find(id) else { return }
     for i in 0..d.columns[column].notes.len() { if d.columns[column].notes[i].id == note.id { return } }
-    let repeated = d.repeats.observe(note.id, note.key, note.text)
-    if d.repeats.is_flooding(note.key) {
+    if d.columns[column].is_filtered() {
+        let repeated = d.repeats.observe(note.id, note.key, note.text)
+        if d.repeats.is_flooding(note.key) {
+            d.columns[column].hidden += 1
+            for c in 0..d.columns.len() { if d.columns[c].is_filtered() { d.columns[c].drop_author(note.key) } }
+            return
+        }
+        if repeated || note.hashtags > MAX_HASHTAGS { d.columns[column].hidden += 1; return }
+    } else if d.columns[column].is_thread() && note.id != d.columns[column].focus && d.repeats.is_flooding(note.key) {
         d.columns[column].hidden += 1
-        for c in 0..d.columns.len() { d.columns[c].drop_author(note.key) }
         return
     }
-    if repeated || note.hashtags > MAX_HASHTAGS { d.columns[column].hidden += 1; return }
     if d.names.get_view(note.key) is .Some(name) { note.author = name.to_owned() }
     if note.pieces.is_empty() { note.pieces.push(.Text(note.text.clone())) }
     note.blocks = blocks(note.pieces, d.names)
     let key = note.key.clone()
     d.columns[column].place(move note)
-    d.columns[column].thin_out(key)
+    if d.columns[column].is_filtered() { d.columns[column].thin_out(key) }
 }
 
 priv fn Column.place(mut c: Column, move note: Note) {
     let place = c.notes.len()
-    for i in 0..c.notes.len() { if c.notes[i].at < note.at { place = i; break } }
+    let upwards = c.is_thread()
+    for i in 0..c.notes.len() {
+        if (upwards && c.notes[i].at > note.at) || (!upwards && c.notes[i].at < note.at) { place = i; break }
+    }
+    if upwards {
+        // A thread is read from its start, so a full one takes no more.
+        if c.notes.len() >= COLUMN_NOTES && note.id != c.focus { return }
+        c.notes.insert(place, move note) catch { std.NotFound {} => {} }
+        return
+    }
     if place >= COLUMN_NOTES { return }
     c.notes.insert(place, move note) catch { std.NotFound {} => return }
     if c.notes.len() > COLUMN_NOTES { c.notes.truncate(COLUMN_NOTES) }
@@ -117,10 +201,25 @@ priv fn Column.drop_author(mut c: Column, key: str) {
     }
 }
 
+priv fn Deck.name_quoted(mut d: Deck, key: str, name: str) {
+    let ids: Vec<str> = []
+    d.quoted.for_each { id, note =>
+        if note.key == key || note.pieces.contains(Piece.Person(key.clone())) { ids.push(id.clone()) }
+    }
+    for id in ids {
+        let .Some(note) = d.quoted.remove(id) else { continue }
+        if note.key == key { note.author = name.clone() }
+        note.text = excerpt(note.pieces, d.names)
+        let _ = d.quoted.insert(id.clone(), move note)
+    }
+}
+
 /// Names somebody on every card they wrote or are mentioned on, and on those still to come.
 pub fn Deck.name_author(mut d: Deck, move key: str, move name: str) {
     let _ = d.names.insert(key.clone(), name.clone())
+    d.name_quoted(key, name)
     for c in 0..d.columns.len() {
+        if d.columns[c].person == key { d.columns[c].title = name.clone() }
         for n in 0..d.columns[c].notes.len() {
             if d.columns[c].notes[n].key == key { d.columns[c].notes[n].author = name.clone() }
             if d.columns[c].notes[n].pieces.contains(Piece.Person(key.clone())) {
@@ -130,8 +229,8 @@ pub fn Deck.name_author(mut d: Deck, move key: str, move name: str) {
     }
 }
 
-pub fn Deck.set_status(mut d: Deck, column: u64, move text: str) {
-    if column < d.columns.len() { d.columns[column].status = move text }
+pub fn Deck.set_status(mut d: Deck, id: u64, move text: str) {
+    if d.find(id) is .Some(column) { d.columns[column].status = move text }
 }
 
 /// The start of a key, for authors whose name is not known.

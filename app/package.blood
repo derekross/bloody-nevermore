@@ -7,6 +7,7 @@ Package {
         Dep { name: "bloody.feed", caps: [.Clock, .Random] }
         Dep { name: "bloody.media", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "nostr", source: .Git { url: "https://github.com/nostr-net/bloodstr.git", rev: "deb5dd5e82cfadd791c7d8c9282d734d1be65b90", path: "pkg/nostr" }, caps: [.Clock, .Random] }
         Dep { name: "nostr.client", source: .Git { url: "https://github.com/nostr-net/bloodstr.git", rev: "deb5dd5e82cfadd791c7d8c9282d734d1be65b90", path: "pkg/nostr/client" }, caps: [.Clock, .Fs, .Net, .Random, .Scheduler] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.tokens", source: .Blood }

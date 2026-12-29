@@ -39,22 +39,18 @@ priv const NOTES: [(u64, str, u64, str); 32] = [
 priv fn demo_deck() -> bloody.core.Deck {
     let deck = bloody.core.Deck {
         name: "Home"
-        columns: [bloody.core.Column { title: title.clone() } for title in ["#nostr", "#bitcoin", "#introductions", "#asknostr"]]
+        columns: []
     }
+    let ids = [deck.open(9, bloody.core.Column { title: title.clone() }) for title in ["#nostr", "#bitcoin", "#introductions", "#asknostr"]]
     for i in 0..NOTES.len() {
         let (column, author, ago, text) = NOTES[i]
-        deck.add(column, bloody.core.Note { id: "demo${i}", key: "demo${i}", author: author.clone(), at: 1_000_000 - ago, text: text.clone() })
+        deck.add(ids[column], bloody.core.Note { id: "demo${i}", key: "demo${i}", author: author.clone(), at: 1_000_000 - ago, text: text.clone() })
     }
     deck
 }
 
-priv fn stay(mut s: bloody.State, move msg: bloody.Msg, move cmds: ui.Cmds<bloody.Msg>) -> ui.Cmds<bloody.Msg> {
-    bloody.on(mut s, msg)
-    move cmds
-}
-
 pub fn main() -> u8 {
     provide { ui.WindowHost } {
-        ui.run("Bloody Nevermore", 1300.0, 772.0, bloody.State { deck: demo_deck(), now: 1_000_000 }, bloody.draw, stay)
+        ui.run("Bloody Nevermore", 1300.0, 772.0, bloody.State { deck: demo_deck(), now: 1_000_000 }, bloody.draw, bloody.handle)
     }
 }

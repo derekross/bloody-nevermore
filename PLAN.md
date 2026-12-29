@@ -26,6 +26,7 @@ Each as its own package, so other Blood programs can use it. Blood takes no outs
 | Linux desktop: notifications, file dialogs, opening links | `ui.desktop` returns `Unsupported` on Linux | Daily use |
 | Encrypted store | Nevermore's database is SQLCipher; `bsqlite` has no encryption | Storing DMs |
 | Sideways scrolling | `ui` scrolls only vertically (blood#11632) | Smooth decks; whole-column steps until then |
+| Scrolling to a place | `ui` cannot scroll a plain list to one of its items | Opening a long thread at the note clicked, not at its top |
 | Font fallback | `ui` on Linux has one fallback font, DejaVu Sans: emoji and Chinese, Japanese and Korean show as boxes | Reading most feeds |
 | Waking the window | `ui.run` cannot be woken from another task, so the window looks for news every 250 ms | Idle power use |
 | Selectable text | `ui` has none for read-only text (blood#11715) | Copying from notes |
@@ -38,8 +39,8 @@ Each as its own package, so other Blood programs can use it. Blood takes no outs
 
 1. **Deck.** Columns, focus, Gothic colours. *Works.*
 2. **Reading.** bloodstr client, profiles, a public feed. No account, nothing signed.
-   *Started: hashtag columns, names, links, mentions, pictures on request, and the cheap
-   spam rules of nm-trust. To do: quoted notes, threads, choosing columns, moving GIFs.*
+   *Works: columns of hashtags and people, names, links, mentions, quoted notes, threads, pictures on request, and the
+   cheap spam rules of nm-trust. To do: articles, moving GIFs, notes that only other relays have.*
 3. **Store.** Columns paint from disk first.
 4. **Sign-in.** NIP-46 only, as in Nevermore: no nsec, ever. Needs the Secret Service package.
 5. **Writing.** Notes, replies (kind 1111 only), reactions, reposts. Every signature shown first.

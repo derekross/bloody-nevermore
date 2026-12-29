@@ -6,11 +6,23 @@ pub const RELAYS: [str; 3] = ["wss://nos.lol", "wss://relay.damus.io", "wss://re
 /// What a column asks relays for.
 pub enum Source {
     Hashtag(str)
+    /// Somebody's notes.
+    Person(nostr.PublicKey)
+    /// A note, what it answers, and what answers it.
+    Thread(nostr.EventId)
+}
+
+/// What the window asks of [[serve]].
+pub enum Order {
+    Open { column: u64, source: Source }
+    Close { column: u64 }
 }
 
 pub enum News {
     Arrived { column: u64, note: bloody.core.Note }
     Named { key: str, name: str }
+    /// A note that a card quotes.
+    Quoted { id: str, note: bloody.core.Quoted }
     /// What a column says about itself: empty once it is caught up.
     Status { column: u64, text: str }
 }
@@ -24,20 +36,97 @@ priv const LOOK_UP_TIME: u64 = 2_000_000_000
 /// Stored notes asked for when a column opens.
 priv const STORED: u64 = 40
 
-pub fn Source.title(s: Source) -> str {
+/// How long relays have to come up with the note a reply answers.
+priv const CLIMB_TIME: u64 = 3_000_000_000
+
+/// The most notes shown above the one a thread was opened at.
+priv const MOST_ANCESTORS: u64 = 40
+
+/// The longest hashtag a column may have.
+priv const LONGEST_TAG: u64 = 64
+
+/// Reads what somebody typed: a hashtag, or a person as `npub`, `nprofile` or hex.
+pub fn Source.parse(text: str) -> Option<Source> {
+    let typed = text.trim()
+    let key: Option<nostr.PublicKey> = try nostr.PublicKey.parse(typed)
+    if key is .Some(person) { return .Some(.Person(person)) }
+    let tag = if typed.starts_with("#") { typed[1..].clone() } else { typed.clone() }
+    if tag.is_empty() || tag.len() > LONGEST_TAG || tag.starts_with("npub1") || tag.starts_with("nprofile1") { return .None }
+    for i in 0..tag.len() { if tag.byte(i) <= 0x20 || tag.byte(i) == 0x7f || tag.byte(i) == '#' { return .None } }
+    .Some(.Hashtag(std.text.ascii_lower_str(tag)))
+}
+
+/// What [[Source.parse]] reads back. Threads are not kept, so theirs is empty.
+pub fn Source.spec(s: Source) -> str {
     match s {
         .Hashtag(tag) => "#${tag}"
+        .Person(key) => key.to_bech32()
+        .Thread(_) => ""
     }
 }
 
-pub fn Source.filter(s: Source) -> nostr.Filter {
+/// An empty column for this source.
+pub fn Source.column(s: Source) -> bloody.core.Column {
+    bloody.core.Column {
+        title: s.title()
+        spec: s.spec()
+        focus: if s is .Thread(id) { id.to_hex() } else { "" }
+        person: if s is .Person(key) { key.to_hex() } else { "" }
+        status: "Asking the relays..."
+    }
+}
+
+pub fn Source.title(s: Source) -> str {
+    match s {
+        .Hashtag(tag) => "#${tag}"
+        .Person(key) => bloody.core.short_key(key.to_hex())
+        .Thread(_) => "Thread"
+    }
+}
+
+pub fn Source.filters(s: Source) -> Vec<nostr.Filter> {
     match s {
         .Hashtag(tag) => {
             let f = nostr.Filter { kinds: .Some([.TextNote]), limit: .Some(STORED) }
             f.insert_tag(nostr.TagLetter.T, tag)
-            f
+            [f]
+        }
+        .Person(key) => [nostr.Filter { kinds: .Some([.TextNote]), authors: .Some([key]), limit: .Some(STORED) }]
+        .Thread(id) => {
+            // Other clients answer with notes, Nevermore with comments. Opened at its root, a thread of comments has
+            // them all under `E`.
+            let answers = nostr.Filter { kinds: .Some([.TextNote, .Comment]), limit: .Some(bloody.core.COLUMN_NOTES) }
+            answers.insert_tag(nostr.TagLetter.E, id.to_hex())
+            let below = nostr.Filter { kinds: .Some([.Comment]), limit: .Some(bloody.core.COLUMN_NOTES) }
+            below.insert_tag(nostr.TagLetter.UPPER_E, id.to_hex())
+            [nostr.Filter { ids: .Some([id]) }, answers, below]
         }
     }
+}
+
+/// The event that `event` answers, if it is a reply. Notes from before `e` tags were marked answer the last one.
+pub fn parent_of(event: nostr.Event) -> Option<nostr.EventId> { answered_by(event).0 }
+
+/// What a reply answers, and the start of its thread.
+priv fn answered_by(event: nostr.Event) -> (Option<nostr.EventId>, Option<nostr.EventId>) {
+    let reply: Option<nostr.EventId> = .None
+    let root: Option<nostr.EventId> = .None
+    let bare: Option<nostr.EventId> = .None
+    for i in 0..event.tags.len() {
+        let tag = event.tags.at(i)
+        let named: Option<nostr.EventId> = try tag.event_id(1)
+        let .Some(id) = named else { continue }
+        if event.kind == .Comment {
+            if tag.name() == "e" && reply.is_none() { reply = .Some(id) }
+            if tag.name() == "E" && root.is_none() { root = .Some(id) }
+        } else if event.kind == .TextNote && tag.name() == "e" {
+            let marker = if tag.optional(3) is .Some(word) { word.to_owned() } else { "" }
+            if marker == "reply" && reply.is_none() { reply = .Some(id) }
+            if marker == "root" && root.is_none() { root = .Some(id) }
+            if marker.is_empty() { bare = .Some(id) }
+        }
+    }
+    (if reply.is_some() { reply } else if root.is_some() { root } else { bare }, root)
 }
 
 /// An event as a card.
@@ -79,7 +168,9 @@ pub fn pieces(text: str) -> Vec<bloody.core.Piece> {
             }
             .Nostr(.PublicKey(key)) => .Some(.Person(key.to_hex()))
             .Nostr(.Profile(p)) => .Some(.Person(p.pubkey.to_hex()))
-            .Nostr(_) => .Some(.Quote)
+            .Nostr(.EventId(id)) => .Some(.Quote(id.to_hex()))
+            .Nostr(.Event(e)) => .Some(.Quote(e.id.to_hex()))
+            .Nostr(.Address(_)) => .Some(.Quote(""))
         }
         if move special is .Some(piece) {
             if !plain.is_empty() { out.push(.Text(std.mem.take(mut plain))) }
@@ -116,37 +207,169 @@ pub fn profile_name(event: nostr.Event) -> Option<str> {
     .None
 }
 
-/// Follows one column until `stop` is set.
-pub fn follow(column: u64, source: Source, inbox: std.sync.Mutex<Vec<News>>, stop: std.sync.Atomic<bool>)
-    needs { nostr.Relays, std.sys.Clock }
+/// Who and what the cards of a column speak of, and which of it is still to be looked up.
+priv struct Unknown {
+    known: std.BTreeSet<nostr.PublicKey> = std.BTreeSet.new()
+    unnamed: Vec<nostr.PublicKey> = []
+    seen: std.BTreeSet<nostr.EventId> = std.BTreeSet.new()
+    unquoted: Vec<nostr.EventId> = []
+}
+
+priv fn Unknown.meet(mut u: Unknown, event: nostr.Event) {
+    for key in people(event) { if u.known.insert(key) { u.unnamed.push(key) } }
+}
+
+priv fn Unknown.read(mut u: Unknown, event: nostr.Event) {
+    u.meet(event)
+    for entity in nostr.nip27.mentions(event.content) {
+        let id: nostr.EventId = match entity { .EventId(id) => id, .Event(e) => e.id, _ => continue }
+        if u.seen.insert(id) { u.unquoted.push(id) }
+    }
+}
+
+/// Looks up what is missing: quoted notes first, since they name people too.
+priv fn Unknown.look_up(mut u: Unknown, inbox: std.sync.Mutex<Vec<News>>) needs { nostr.Relays, std.sys.Clock } {
+    if !u.unquoted.is_empty() {
+        let ids = std.mem.take(mut u.unquoted)
+        for event in quoted(ids) {
+            u.meet(event)
+            let key = event.pubkey.to_hex()
+            let note = bloody.core.Quoted { author: bloody.core.short_key(key), key, pieces: pieces(event.content) }
+            post(inbox, .Quoted { id: event.id.to_hex(), note })
+        }
+    }
+    if !u.unnamed.is_empty() {
+        let keys = std.mem.take(mut u.unnamed)
+        look_up(keys, inbox)
+    }
+}
+
+/// The notes among `ids` that relays have. Other kinds of events cannot be shown as a note.
+priv fn quoted(ids: Vec<nostr.EventId>) -> Vec<nostr.Event> needs { nostr.Relays, std.sys.Clock } {
+    let found: Vec<nostr.Event> = []
+    let filter = nostr.Filter { ids: .Some(ids.clone()), kinds: .Some([.TextNote, .Comment]) }
+    let events = nostr.Relays.subscribe([filter]) catch { _ => return found }
+    defer events.close()
+    let deadline = std.sys.Clock.now().saturating_add(LOOK_UP_TIME)
+    while found.len() < ids.len() {
+        let next = events.next(.Some(deadline)) catch { _ => return found }
+        match move next {
+            .Some(.Event { event, .. }) => found.push(event.clone())
+            .Some(.CaughtUp) => return found
+            .Some(_) => {}
+            .None => return found
+        }
+    }
+    found
+}
+
+/// Runs a follower for every column the window opens, until `stop` is set.
+pub fn serve(orders: std.sync.Mutex<Vec<Order>>, inbox: std.sync.Mutex<Vec<News>>, stop: std.sync.Atomic<bool>)
+    needs { nostr.Relays, std.sys.Clock, std.tasks.Tasks }
 {
-    let failed: Result<(), nostr.Relays.Error> = try follow_until(column, source, inbox, stop)
+    let jobs: std.sync.Mutex<Vec<(u64, Source)>> = std.sync.Mutex.new([])
+    defer { let _ = jobs.into_inner() }
+    let closed: std.sync.Mutex<std.BTreeSet<u64>> = std.sync.Mutex.new(std.BTreeSet.new())
+    defer { let _ = closed.into_inner() }
+    scope {
+        let followers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+        while !stop.load(.Acquire) {
+            let asked: Vec<Order> = orders.with { mut list => std.mem.take(mut list) }
+            for order in move asked {
+                match move order {
+                    .Open { column, source } => {
+                        jobs.with { mut list => list.push((column, move source)) }
+                        followers.push_linear(fork { take_job(jobs, inbox, closed, stop) })
+                    }
+                    .Close { column } => { closed.with { mut set => { let _ = set.insert(column) } } }
+                }
+            }
+            std.sys.Clock.sleep(std.time.millis(50))
+        }
+        followers.drain_with { move f => f.join_ok() }
+    }
+}
+
+priv fn take_job(jobs: std.sync.Mutex<Vec<(u64, Source)>>, inbox: std.sync.Mutex<Vec<News>>,
+    closed: std.sync.Mutex<std.BTreeSet<u64>>, stop: std.sync.Atomic<bool>) needs { nostr.Relays, std.sys.Clock }
+{
+    let job: Option<(u64, Source)> = jobs.with { mut list => try list.pop() }
+    if move job is .Some((column, source)) { follow(column, source, inbox, closed, stop) }
+}
+
+/// Follows one column until it is closed or `stop` is set.
+priv fn follow(column: u64, source: Source, inbox: std.sync.Mutex<Vec<News>>, closed: std.sync.Mutex<std.BTreeSet<u64>>,
+    stop: std.sync.Atomic<bool>) needs { nostr.Relays, std.sys.Clock }
+{
+    let failed: Result<(), nostr.Relays.Error> = try follow_until(column, source, inbox, closed, stop)
     if failed is .Err(e) { post(inbox, .Status { column, text: "$e" }) }
 }
 
-priv fn follow_until(column: u64, source: Source, inbox: std.sync.Mutex<Vec<News>>, stop: std.sync.Atomic<bool>)
+priv fn is_over(column: u64, closed: std.sync.Mutex<std.BTreeSet<u64>>, stop: std.sync.Atomic<bool>) -> bool {
+    stop.load(.Acquire) || closed.with { mut set => set.contains(column) }
+}
+
+priv fn follow_until(column: u64, source: Source, inbox: std.sync.Mutex<Vec<News>>,
+    closed: std.sync.Mutex<std.BTreeSet<u64>>, stop: std.sync.Atomic<bool>)
     needs { nostr.Relays, std.sys.Clock } fails { nostr.Relays.Error }
 {
-    let events = nostr.Relays.subscribe([source.filter()])?
+    let events = nostr.Relays.subscribe(source.filters())?
     defer events.close()
-    let known: std.BTreeSet<nostr.PublicKey> = std.BTreeSet.new()
-    let unnamed: Vec<nostr.PublicKey> = []
-    while !stop.load(.Acquire) {
+    let unknown = Unknown {}
+    let any = false
+    // The note that the topmost one so far answers, and the start of the thread in case that one is nowhere.
+    let above: Option<nostr.EventId> = .None
+    let start: Option<nostr.EventId> = .None
+    let climbed: std.BTreeSet<nostr.EventId> = std.BTreeSet.new()
+    while !is_over(column, closed, stop) {
         let deadline = std.sys.Clock.now().saturating_add(PATIENCE)
         match events.next(.Some(deadline))? {
             .Some(.Event { event, .. }) => {
-                for key in people(event) { if known.insert(key) { unnamed.push(key) } }
+                if !any { any = true; post(inbox, .Status { column, text: "" }) }
+                unknown.read(event)
+                if source is .Thread(id) && id == event.id && climbed.insert(id) {
+                    let (parent, root) = answered_by(event)
+                    above = parent
+                    start = root
+                }
                 post(inbox, .Arrived { column, note: to_note(event) })
             }
-            .Some(.CaughtUp) => post(inbox, .Status { column, text: "" })
+            .Some(.CaughtUp) => if !any {
+                post(inbox, .Status { column, text: if source is .Thread(_) { "The relays do not have this note." } else { "Nothing here yet." } })
+            }
             .Some(_) => {}
             .None => {
                 if std.sys.Clock.now() < deadline { return }
-                if !unnamed.is_empty() {
-                    look_up(unnamed, inbox)
-                    unnamed.clear()
+                // Up to the root first: names can wait.
+                while above.take() is .Some(id) {
+                    if is_over(column, closed, stop) { return }
+                    if climbed.len() > MOST_ANCESTORS || !climbed.insert(id) { break }
+                    if one(id) is .Some(event) {
+                        unknown.read(event)
+                        post(inbox, .Arrived { column, note: to_note(event) })
+                        let (parent, root) = answered_by(event)
+                        above = parent
+                        start = root
+                    } else { above = start.take() }
                 }
+                unknown.look_up(inbox)
             }
+        }
+    }
+}
+
+/// An event by its ID, from whichever relay answers first.
+priv fn one(id: nostr.EventId) -> Option<nostr.Event> needs { nostr.Relays, std.sys.Clock } {
+    let events = nostr.Relays.subscribe([nostr.Filter { ids: .Some([id]) }]) catch { _ => return .None }
+    defer events.close()
+    let deadline = std.sys.Clock.now().saturating_add(CLIMB_TIME)
+    loop {
+        let next = events.next(.Some(deadline)) catch { _ => return .None }
+        match move next {
+            .Some(.Event { event, .. }) => return .Some(event.clone())
+            .Some(.CaughtUp) => return .None
+            .Some(_) => {}
+            .None => return .None
         }
     }
 }
@@ -184,6 +407,7 @@ pub fn collect(mut deck: bloody.core.Deck, inbox: std.sync.Mutex<Vec<News>>) {
         match move item {
             .Arrived { column, note } => deck.add(column, move note)
             .Named { key, name } => deck.name_author(move key, move name)
+            .Quoted { id, note } => deck.quote(move id, move note)
             .Status { column, text } => deck.set_status(column, move text)
         }
     }

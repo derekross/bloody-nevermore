@@ -1,7 +1,9 @@
 namespace bloody.feed
 
 test "a column asks for its hashtag" {
-    let f = Source.Hashtag("nostr").filter()
+    let filters = Source.Hashtag("nostr").filters()
+    assert filters.len() == 1
+    let f = filters[0]
     assert f.tags.get_view(nostr.TagLetter.T) is .Some(values) && values.len() == 1 && values[0] == "nostr"
     assert Source.Hashtag("nostr").title() == "#nostr"
 }
@@ -35,7 +37,9 @@ test "a column follows its relays until it is told to stop" {
         look_up([keys.public_key()], inbox)
         assert inbox.with { mut list => list.len() } == 1
         let stopped = std.sync.Atomic.new(true)
-        follow(0, .Hashtag("nostr"), inbox, stopped)
+        let closed: std.sync.Mutex<std.BTreeSet<u64>> = std.sync.Mutex.new(std.BTreeSet.new())
+        defer { let _ = closed.into_inner() }
+        follow(0, .Hashtag("nostr"), inbox, closed, stopped)
         assert inbox.with { mut list => list.len() } == 1
     }
 }
@@ -50,4 +54,118 @@ test "a note is taken apart" {
     assert got[3] == bloody.core.Piece.Picture("https://x.example/a.png")
     assert got[5] == bloody.core.Piece.Link("https://x.example/b")
     assert got[6] == bloody.core.Piece.Text(", ftp://x.example/c")
+}
+
+test "columns are read as typed, and back" {
+    let npub = "npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg"
+    for (typed, spec) in [("  #Nostr ", "#nostr"), ("bitcoin", "#bitcoin"), (npub.clone(), npub.clone()), ("nostr:$npub", npub.clone())] {
+        assert Source.parse(typed) is .Some(source) && source.spec() == spec
+        assert Source.parse(spec) is .Some(again) && again.spec() == spec
+    }
+    for bad in ["", " ", "#", "two words", "#a#b", "npub1broken"] { assert Source.parse(bad) is .None }
+}
+
+priv struct Row { fields: Vec<str> }
+
+impl nostr.ToTag for Row {
+    fn write_tag(x: Row, mut w: nostr.Tag.Writer) { for field in x.fields { w.push(field) } }
+}
+
+priv fn answered(keys: nostr.Keys, tags: Vec<Vec<str>>, kind: nostr.Kind) -> Option<str> needs { std.sys.Clock, std.sys.Random } {
+    let draft = nostr.Draft { kind, content: "" }
+    for tag in tags { draft.tags.push(Row { fields: tag.clone() }) }
+    let event = draft.sign(keys) catch { _ => return .None }
+    if parent_of(event) is .Some(id) { .Some(id.to_hex()) } else { .None }
+}
+
+test "a reply knows what it answers" {
+    provide { std.sys.Host } {
+        let keys = nostr.Keys.generate()?
+        defer keys.wipe()
+        let (a, b) = ("aa".repeat(32), "bb".repeat(32))
+        assert answered(keys, [["e", a.clone(), "", "root"], ["e", b.clone(), "", "reply"]], .TextNote) == .Some(b.clone())
+        assert answered(keys, [["e", a.clone(), "", "root"], ["e", b.clone(), "", "mention"]], .TextNote) == .Some(a.clone())
+        assert answered(keys, [["e", a.clone()], ["e", b.clone()]], .TextNote) == .Some(b.clone())
+        assert answered(keys, [["e", a.clone(), "", "mention"], ["q", b.clone()]], .TextNote) == .None
+        assert answered(keys, [["E", a.clone()], ["K", "1"], ["e", b.clone()], ["k", "1111"]], .Comment) == .Some(b.clone())
+    }
+}
+
+priv fn said(keys: nostr.Keys, text: str, answers: Vec<Vec<str>>) -> nostr.Event
+    needs { std.sys.Clock, std.sys.Random, nostr.Relays } fails { nostr.Error, nostr.Relays.Error }
+{
+    let draft = nostr.Draft { kind: .TextNote, content: text.clone() }
+    for tag in answers { draft.tags.push(Row { fields: tag.clone() }) }
+    let event = draft.sign(keys)?
+    let _ = nostr.Relays.publish(event)?
+    event
+}
+
+test "a thread climbs to its root, brings its answers and quotes, and ends when closed" {
+    provide { std.sys.Host, std.tasks.PoolTasks, nostr.Relays.Memory } {
+        let keys = nostr.Keys.generate()?
+        defer keys.wipe()
+        let far = said(keys, "Far away", [])?
+        let root = said(keys, "Root", [])?
+        let middle = said(keys, "Middle", [["e", root.id.to_hex(), "", "root"]])?
+        let here = said(keys, "Here nostr:${far.id.to_bech32()}", [["e", root.id.to_hex(), "", "root"], ["e", middle.id.to_hex(), "", "reply"]])?
+        let _ = said(keys, "Answer", [["e", root.id.to_hex(), "", "root"], ["e", here.id.to_hex(), "", "reply"]])?
+        let source = Source.Thread(here.id)
+        let deck = bloody.core.Deck { name: "Home", columns: [] }
+        let column = deck.open(0, source.column())
+        let orders: std.sync.Mutex<Vec<Order>> = std.sync.Mutex.new([.Open { column, source }])
+        defer { let _ = orders.into_inner() }
+        let inbox: std.sync.Mutex<Vec<News>> = std.sync.Mutex.new([])
+        defer { let _ = inbox.into_inner() }
+        let stop = std.sync.Atomic.new(false)
+        scope {
+            let server = fork { serve(orders, inbox, stop) }
+            for _ in 0..100u64 {
+                collect(mut deck, inbox)
+                if deck.columns[0].notes.len() == 4 && deck.quoted.contains(far.id.to_hex()) { break }
+                std.sys.Clock.sleep(std.time.millis(50))
+            }
+            orders.with { mut list => list.push(.Close { column }) }
+            std.sys.Clock.sleep(std.time.millis(1200))
+            // Closed: what comes now is not passed on.
+            collect(mut deck, inbox)
+            let _: Option<nostr.Event> = try said(keys, "Late", [["e", here.id.to_hex(), "", "reply"]])
+            std.sys.Clock.sleep(std.time.millis(600))
+            stop.store(true, .Release)
+            server.join_ok()
+        }
+        assert deck.columns[0].notes.len() == 4
+        let texts = [note.text.clone() for note in deck.columns[0].notes]
+        for text in ["Root", "Middle", "Answer"] { assert texts.contains(text) }
+        assert deck.quoted.get_view(far.id.to_hex()) is .Some(note) && note.text == "Far away"
+        assert inbox.with { mut list => list.is_empty() }
+    }
+}
+
+test "a thread with a note missing goes on from its root" {
+    provide { std.sys.Host, std.tasks.PoolTasks, nostr.Relays.Memory } {
+        let keys = nostr.Keys.generate()?
+        defer keys.wipe()
+        let root = said(keys, "Root", [])?
+        let here = said(keys, "Here", [["e", root.id.to_hex(), "", "root"], ["e", "dd".repeat(32), "", "reply"]])?
+        let source = Source.Thread(here.id)
+        let deck = bloody.core.Deck { name: "Home", columns: [] }
+        let column = deck.open(0, source.column())
+        let orders: std.sync.Mutex<Vec<Order>> = std.sync.Mutex.new([.Open { column, source }])
+        defer { let _ = orders.into_inner() }
+        let inbox: std.sync.Mutex<Vec<News>> = std.sync.Mutex.new([])
+        defer { let _ = inbox.into_inner() }
+        let stop = std.sync.Atomic.new(false)
+        scope {
+            let server = fork { serve(orders, inbox, stop) }
+            for _ in 0..160u64 {
+                collect(mut deck, inbox)
+                if deck.columns[0].notes.len() == 2 { break }
+                std.sys.Clock.sleep(std.time.millis(50))
+            }
+            stop.store(true, .Release)
+            server.join_ok()
+        }
+        assert deck.columns[0].notes.len() == 2
+    }
 }

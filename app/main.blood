@@ -10,6 +10,17 @@ pub enum Msg {
     Open { url: str }
     /// Fetch a picture and put it on the card.
     Show { url: str }
+    /// Open the conversation around a note, beside the column with the ID `from`.
+    Thread { from: u64, id: str, fitting: u64 }
+    Close { column: u64, fitting: u64 }
+    /// Move the focused column.
+    Shift { left: bool, fitting: u64 }
+    /// Show or hide the field for a new column.
+    Adding
+    Typing { text: str }
+    Add { fitting: u64 }
+    /// Leave the field, or close the thread that has the focus.
+    Back { fitting: u64 }
 }
 
 /// A picture somebody asked for. Nothing is fetched unasked: the site would learn who reads the note.
@@ -33,7 +44,18 @@ pub struct State {
     pub shown: Vec<str> = []
     /// Pictures still to be asked for.
     pub wanted: Vec<str> = []
+    /// Columns opened and closed that the relays have not been told about.
+    pub orders: Vec<bloody.feed.Order> = []
+    /// Whether the field for a new column is open, what is typed in it, and what is wrong with that.
+    pub adding: bool = false
+    pub typed: str = ""
+    pub trouble: str = ""
+    /// Whether the list of columns has to be saved.
+    pub changed: bool = false
 }
+
+/// The most columns at once, threads included: relays limit how many subscriptions somebody may have.
+pub const MOST_COLUMNS: u64 = 16
 
 /// `ui` cannot be woken from another task, so the window looks for news this often.
 priv const TICK_MS: i64 = 250
@@ -54,21 +76,48 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     let bar = v.style(ui.Style { pad: ui.Insets.xy(16.0, 12.0) })
     let name = v.style(ui.Style { color: .Some(ui.Color.from_rgb(TEXT, 1.0)), font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD) })
     let muted = v.style(ui.Style { color: .Some(ui.Color.from_rgb(MUTED, 1.0)), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let link = v.style(ui.Style { color: .Some(ui.Color.from_rgb(LINK, 1.0)), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    let gap = v.style(ui.Style { pad: ui.Insets.xy(16.0, 4.0) })
+    let field = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(RAISED, 1.0)), color: .Some(ui.Color.from_rgb(TEXT, 1.0)), radius: 6.0
+        border_w: 1.0, border: .Some(ui.Color.from_rgb(LINE, 1.0)), pad: ui.Insets.xy(10.0, 6.0)
+    })
     v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
         v.row("bar", ui.Box { style: bar, align: .Center }) { mut v =>
             v.text("deck", s.deck.name, name)
             v.space()
-            v.text("where", "${s.deck.focus + 1} of ${s.deck.columns.len()}", muted)
+            v.row("add", ui.Box { w: .Hug, style: gap }) { mut v =>
+                v.on_click(.Adding)
+                v.text("label", if s.adding { "Cancel" } else { "Add a column" }, link)
+            }
+            if !s.deck.columns.is_empty() { v.text("where", "${s.deck.focus + 1} of ${s.deck.columns.len()}", muted) }
+        }
+        if s.adding {
+            v.row("new", ui.Box { style: bar, align: .Center, gap: 12.0 }) { mut v =>
+                v.field("source", "New column", s.typed, ui.FieldSpec { w: .Fixed { pt: 360.0 }, style: field }) { move text => .Typing { text } }
+                v.on_key(.Enter, ui.Mods {}, .Add { fitting })
+                v.row("open", ui.Box { w: .Hug }) { mut v =>
+                    v.on_click(.Add { fitting })
+                    v.text("label", "Add", link)
+                }
+                v.text("help", if s.trouble.is_empty() { "A hashtag, or somebody's npub" } else { s.trouble }, muted)
+            }
+        }
+        if s.deck.columns.is_empty() {
+            v.row("empty", ui.Box { style: bar }) { mut v => v.text("text", "No columns. Add one to start reading.", muted) }
         }
         v.row("columns", ui.Box { h: .Fill }) { mut v =>
-            for i in s.deck.first..end { draw_column(s, i, mut v) }
+            for i in s.deck.first..end { draw_column(s, i, fitting, mut v) }
         }
     }
     v.key(ui.KeyIn.Right, ui.Mods {}, .Next { fitting })
     v.key(ui.KeyIn.Left, ui.Mods {}, .Prev { fitting })
+    v.key(ui.KeyIn.Right, ui.Mods { shift: true }, .Shift { left: false, fitting })
+    v.key(ui.KeyIn.Left, ui.Mods { shift: true }, .Shift { left: true, fitting })
+    v.key(ui.KeyIn.Escape, ui.Mods {}, .Back { fitting })
 }
 
-priv fn draw_column(s: State, i: u64, mut v: ui.View<Msg>) {
+priv fn draw_column(s: State, i: u64, fitting: u64, mut v: ui.View<Msg>) {
     let edge = if i == s.deck.focus { ACCENT } else { LINE }
     let frame = v.style(ui.Style { border_w: 1.0, border: .Some(ui.Color.from_rgb(edge, 1.0)), clip_children: true })
     let head = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(RAISED, 1.0)), pad: ui.Insets.xy(14.0, 10.0) })
@@ -78,15 +127,26 @@ priv fn draw_column(s: State, i: u64, mut v: ui.View<Msg>) {
     let when = v.style(ui.Style { color: .Some(ui.Color.from_rgb(MUTED, 1.0)), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
     let body = v.style(ui.Style { color: .Some(ui.Color.from_rgb(TEXT, 1.0)), font: ui.Font.sized(14.0, ui.FACE_REGULAR) })
     let link = v.style(ui.Style { color: .Some(ui.Color.from_rgb(LINK, 1.0)), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
-    v.col_ix(i, ui.Box { h: .Fill, style: frame }) { mut v =>
+    let cross = v.style(ui.Style { pad: ui.Insets { left: 12.0, right: 2.0, top: 2.0, bottom: 2.0 } })
+    let here = v.style(ui.Style { pad: ui.Insets.xy(14.0, 12.0), border_w: 0.5, border: .Some(ui.Color.from_rgb(LINE, 1.0)), bg: .Some(ui.Color.from_rgb(RAISED, 1.0)) })
+    let quote = v.style(ui.Style { pad: ui.Insets.xy(10.0, 8.0), radius: 6.0, border_w: 1.0, border: .Some(ui.Color.from_rgb(LINE, 1.0)) })
+    let id = s.deck.columns[i].id
+    v.col_ix(id, ui.Box { h: .Fill, style: frame }) { mut v =>
         v.row("head", ui.Box { style: head, align: .Center }) { mut v =>
             v.text("title", s.deck.columns[i].title, title)
-            if s.deck.columns[i].hidden > 0 { v.space(); v.text("hidden", "${s.deck.columns[i].hidden} hidden", when) }
+            v.space()
+            if s.deck.columns[i].hidden > 0 { v.text("hidden", "${s.deck.columns[i].hidden} hidden", when) }
+            v.row("close", ui.Box { w: .Hug, style: cross }) { mut v =>
+                v.on_click(.Close { column: id, fitting })
+                v.text("label", "×", when)
+            }
         }
         if !s.deck.columns[i].status.is_empty() { v.row("status", ui.Box { style: card }) { mut v => v.text("why", s.deck.columns[i].status, when) } }
         v.scroll("notes", ui.Box { h: .Fill }) { mut v =>
             for n in 0..s.deck.columns[i].notes.len() {
-                v.col_ix(n, ui.Box { style: card, gap: 6.0 }) { mut v =>
+                let is_here = s.deck.columns[i].is_thread() && s.deck.columns[i].notes[n].id == s.deck.columns[i].focus
+                v.col(s.deck.columns[i].notes[n].id, ui.Box { style: if is_here { here } else { card }, gap: 6.0 }) { mut v =>
+                    if !is_here { v.on_click(.Thread { from: id, id: s.deck.columns[i].notes[n].id.clone(), fitting }) }
                     v.row("by", ui.Box { align: .Center }) { mut v =>
                         v.text("author", s.deck.columns[i].notes[n].author, who)
                         v.space()
@@ -96,7 +156,7 @@ priv fn draw_column(s: State, i: u64, mut v: ui.View<Msg>) {
                         v.col_ix(b, ui.Box {}) { mut v =>
                             match s.deck.columns[i].notes[n].blocks[b] {
                                 .Text(text) => v.text("text", text, body)
-                                .Quote => v.text("quote", "Quotes another note", when)
+                                .Quote(note) => draw_quote(mut v, s, id, note, fitting, quote, who, body, when)
                                 .Link { url, label } => draw_link(mut v, label, url, link)
                                 .Picture { url, label } => draw_picture(mut v, s, url, label, link, when)
                             }
@@ -108,18 +168,33 @@ priv fn draw_column(s: State, i: u64, mut v: ui.View<Msg>) {
     }
 }
 
+priv fn draw_quote(mut v: ui.View<Msg>, s: State, from: u64, id: str, fitting: u64, frame: ui.StyleId, who: ui.StyleId,
+    body: ui.StyleId, muted: ui.StyleId)
+{
+    if id.is_empty() { v.text("quote", "Points to an article", muted); return }
+    v.col("quote", ui.Box { style: frame, gap: 4.0 }) { mut v =>
+        v.on_click(.Thread { from, id: id.clone(), fitting })
+        if s.deck.quoted.get_view(id) is .Some(note) {
+            v.text("author", note.author, who)
+            v.text("text", note.text, body)
+        } else {
+            v.text("text", "Quotes a note that is not here yet", muted)
+        }
+    }
+}
+
 priv fn draw_link(mut v: ui.View<Msg>, label: str, url: str, style: ui.StyleId) {
     v.row("link", ui.Box { w: .Hug }) { mut v =>
-        v.text("label", label, style)
         v.on_click(.Open { url: url.clone() })
+        v.text("label", label, style)
     }
 }
 
 priv fn draw_picture(mut v: ui.View<Msg>, s: State, url: str, label: str, link: ui.StyleId, muted: ui.StyleId) {
     let .Some(picture) = s.pictures.get_view(url) else {
         v.row("ask", ui.Box { w: .Hug }) { mut v =>
-            v.text("label", "Show picture from $label", link)
             v.on_click(.Show { url: url.clone() })
+            v.text("label", "Show picture from $label", link)
         }
         return
     }
@@ -132,8 +207,8 @@ priv fn draw_picture(mut v: ui.View<Msg>, s: State, url: str, label: str, link: 
         .Here { image, w, h } => {
             let (wide, tall) = fit(w, h)
             v.col("picture", ui.Box.fixed(wide, tall)) { mut v =>
-                v.image("image", ui.Size { w: wide, h: tall }, image)
                 v.on_click(.Open { url: url.clone() })
+                v.image("image", ui.Size { w: wide, h: tall }, image)
             }
         }
     }
@@ -160,18 +235,65 @@ pub fn on(mut s: State, msg: Msg) {
             s.shown.push(url.clone())
             s.wanted.push(url.clone())
         }
+        .Thread { from, id, fitting } => open_thread(mut s, from, id, fitting)
+        .Close { column, fitting } => close(mut s, column, fitting)
+        .Shift { left, fitting } => { s.deck.shift(left, fitting); s.changed = true }
+        .Adding => { s.adding = !s.adding; s.typed = ""; s.trouble = "" }
+        .Typing { text } => { s.typed = text.clone(); s.trouble = "" }
+        .Add { fitting } => add(mut s, fitting)
+        .Back { fitting } => {
+            if s.adding { s.adding = false; return }
+            if s.deck.columns.is_empty() || !s.deck.columns[s.deck.focus].is_thread() { return }
+            close(mut s, s.deck.columns[s.deck.focus].id, fitting)
+        }
     }
 }
 
-priv fn sources() -> Vec<bloody.feed.Source> {
-    [.Hashtag("nostr"), .Hashtag("bitcoin"), .Hashtag("introductions"), .Hashtag("asknostr")]
+/// Opens a column at `place`, and has the relays asked for it.
+pub fn open(mut s: State, place: u64, move source: bloody.feed.Source) {
+    let column = s.deck.open(place, source.column())
+    s.orders.push(.Open { column, source: move source })
 }
 
-priv fn empty_deck(sources: Vec<bloody.feed.Source>) -> bloody.core.Deck {
-    bloody.core.Deck {
-        name: "Home"
-        columns: [bloody.core.Column { title: source.title(), status: "Asking the relays..." } for source in sources]
+priv fn close(mut s: State, column: u64, fitting: u64) {
+    let .Some(at) = s.deck.find(column) else { return }
+    if !s.deck.columns[at].is_thread() { s.changed = true }
+    s.deck.close(column, fitting)
+    s.orders.push(.Close { column })
+}
+
+/// Puts a thread right of the column it was opened from. Threads already there make way for it.
+priv fn open_thread(mut s: State, from: u64, id: str, fitting: u64) {
+    let .Some(at) = s.deck.find(from) else { return }
+    let parsed: Option<nostr.EventId> = try nostr.EventId.from_hex(id)
+    let .Some(event) = parsed else { return }
+    while at + 1 < s.deck.columns.len() && s.deck.columns[at + 1].is_thread() { close(mut s, s.deck.columns[at + 1].id, fitting) }
+    if s.deck.columns.len() >= MOST_COLUMNS { return }
+    open(mut s, at + 1, .Thread(event))
+    s.deck.show(at + 1, fitting)
+}
+
+/// Opens the column that was typed in, as the last one.
+priv fn add(mut s: State, fitting: u64) {
+    let .Some(source) = bloody.feed.Source.parse(s.typed) else { s.trouble = "That is neither a hashtag nor an npub"; return }
+    let spec = source.spec()
+    for i in 0..s.deck.columns.len() {
+        if s.deck.columns[i].spec == spec { s.adding = false; s.deck.show(i, fitting); return }
     }
+    if s.deck.columns.len() >= MOST_COLUMNS { s.trouble = "Close a column first: $MOST_COLUMNS is the most"; return }
+    let last = s.deck.columns.len()
+    open(mut s, last, move source)
+    s.adding = false
+    s.changed = true
+    s.deck.show(last, fitting)
+}
+
+/// [[on]], and what the window has to do about it.
+pub fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if msg == .Tick { cmds.after(std.time.millis(TICK_MS), .Tick) }
+    on(mut s, msg)
+    if msg == .Adding && s.adding { cmds.focus(ui.key("root").child("new").child("source")) }
+    move cmds
 }
 
 /// What the window and the tasks beside it hand each other.
@@ -180,14 +302,16 @@ pub struct Desk {
     pub links: std.sync.Mutex<Vec<str>>
     pub wanted: std.sync.Mutex<Vec<str>>
     pub pictures: std.sync.Mutex<Vec<bloody.media.Loaded>>
+    pub orders: std.sync.Mutex<Vec<bloody.feed.Order>>
 }
 
 priv fn clear(move desk: Desk) {
-    let Desk { news, links, wanted, pictures } = move desk
+    let Desk { news, links, wanted, pictures, orders } = move desk
     let _ = news.into_inner()
     let _ = links.into_inner()
     let _ = wanted.into_inner()
     let _ = pictures.into_inner()
+    let _ = orders.into_inner()
 }
 
 /// Takes the news in, and passes on what was clicked.
@@ -201,6 +325,19 @@ priv fn pass_on(mut s: State, desk: Desk) needs { std.sys.Clock } {
     if !s.wanted.is_empty() {
         let asked = std.mem.take(mut s.wanted)
         desk.wanted.with { mut list => for url in asked { list.push(url.clone()) } }
+    }
+}
+
+/// Tells the relays' task which columns were opened and closed, and saves the list.
+priv fn follow_up(mut s: State, desk: Desk, list: str) needs { std.sys.Fs } {
+    if !s.orders.is_empty() {
+        let asked = std.mem.take(mut s.orders)
+        desk.orders.with { mut waiting => for order in move asked { waiting.push(move order) } }
+    }
+    if s.changed {
+        s.changed = false
+        // Reading goes on without the file; the bar says that the change will not last.
+        try { save(list, s.deck)? } catch { _ => { s.adding = true; s.trouble = "The columns could not be saved" } }
     }
 }
 
@@ -226,7 +363,7 @@ priv fn hang(mut s: State, mut window: ui.Window, desk: Desk) needs { ui.WindowH
 /// Shows the deck until its window is closed. Gives 2 if no window could be opened.
 ///
 /// This is `ui`'s own loop written out, since pictures can only be given to the window between two frames.
-priv fn show(move state: State, desk: Desk) -> u8 needs { ui.WindowHost, std.sys.Clock } {
+priv fn show(move state: State, desk: Desk, list: str) -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Fs } {
     let window = ui.Window.open(1280.0, 800.0, "Bloody Nevermore", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !window.is_open() { return 2 }
     defer window.close()
@@ -241,14 +378,11 @@ priv fn show(move state: State, desk: Desk) -> u8 needs { ui.WindowHost, std.sys
     let open = true
     while open {
         pass_on(mut state, desk)
+        follow_up(mut state, desk, list)
         hang(mut state, mut window, desk)
         open = {
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 32)
-            window.poll_inputs_with(16, mut into, mut session.scene, mut state, text, draw) { mut s, move msg, move cmds =>
-                if msg == .Tick { cmds.after(std.time.millis(TICK_MS), .Tick) }
-                on(mut s, msg)
-                move cmds
-            }
+            window.poll_inputs_with(16, mut into, mut session.scene, mut state, text, draw, handle)
         }
         if !open { break }
         let kind = session.scene.step_host_with(state, mut window, draw)
@@ -283,23 +417,23 @@ priv fn settle_seconds() -> i64 needs { std.sys.Env } {
 
 pub fn main() -> u8 fails { nostr.client.Error } {
     provide { std.sys.Host, std.tasks.PoolTasks, nostr.client.Defaults, ui.WindowHost } {
-        let columns = sources()
-        let desk = Desk { news: std.sync.Mutex.new([]), links: std.sync.Mutex.new([]), wanted: std.sync.Mutex.new([]), pictures: std.sync.Mutex.new([]) }
+        let list = list_path()
+        let desk = Desk { news: std.sync.Mutex.new([]), links: std.sync.Mutex.new([]), wanted: std.sync.Mutex.new([]), pictures: std.sync.Mutex.new([]), orders: std.sync.Mutex.new([]) }
         defer clear(move desk)
         let stop = std.sync.Atomic.new(false)
         nostr.client.run(relays: bloody.feed.RELAYS) { client =>
             provide { nostr.client.Live(client), http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
                 scope {
                     let followers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
-                    for i in 0..columns.len() {
-                        followers.push_linear(fork { bloody.feed.follow(i, columns[i], desk.news, stop) })
-                    }
+                    followers.push_linear(fork { bloody.feed.serve(desk.orders, desk.news, stop) })
                     followers.push_linear(fork { follow_links(desk.links, stop) })
                     followers.push_linear(fork { bloody.media.follow(desk.wanted, desk.pictures, stop) })
-                    let state = State { deck: empty_deck(columns), now: bloody.feed.unix_now() }
+                    let state = State { deck: bloody.core.Deck { name: "Home", columns: [] }, now: bloody.feed.unix_now() }
+                    for source in load(list) { open(mut state, MOST_COLUMNS, source.clone()) }
+                    follow_up(mut state, desk, list)
                     std.sys.Clock.sleep(std.time.seconds(settle_seconds()))
                     bloody.feed.collect(mut state.deck, desk.news)
-                    let code = show(move state, desk)
+                    let code = show(move state, desk, list)
                     stop.store(true, .Release)
                     followers.drain_with { move f => f.join_ok() }
                     code
