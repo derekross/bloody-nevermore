@@ -198,20 +198,28 @@ priv fn pour(mut s: bloodshot.Scene3D, q: Stream, t: f32, at: bloodshot.V3) {
     s.dynamic_instance(q.mesh, q.flow, (t * 1.0e9).to_u64(), bloodshot.Transform3D.at(at), fresh_blood())
 }
 
-/// The bead at the wound: it wells up, then runs down the breast and leaves a trail.
+/// The bead on the breast: it swells, sags, then runs and leaves a thin wet line that thickens into the drop.
 priv fn show_bead(d: Gore, mut s: bloodshot.Scene3D, t: f32, pose: Pose) {
     let grown = smooth(12.3, 14.0, t)
     if grown <= 0.05 { return }
-    let run = 0.062 * smooth(13.7, 15.2, t)
-    let count: u64 = (run / 0.0003).to_u64()
+    let run = 0.062 * smooth(13.55, 15.2, t)
+    // Before it runs, its weight already draws it down.
+    let sag = 0.0065 * smooth(12.9, 13.9, t)
+    let tip = run + sag
+    let head = 0.0072 * grown
+    let count: u64 = (tip / 0.0003).to_u64()
     for i in 0..=count {
-        let last = i == count
-        let way = if last { run } else { i.to_f32() * 0.0003 }
+        let way = if i == count { tip } else { i.to_f32() * 0.0003 }
+        let up = tip - way
+        // A tear: round below, drawn out above, with a small stain where it came from.
+        let tear = head * std.f32.exp(-std.f32.pow(up / 0.0105, 1.35))
+        let line = (0.0022 + 0.0006 * wobble(way * 170.0, 71)) * grown
+        let root = 0.0046 * grown * std.f32.exp(-std.f32.pow(way / 0.0045, 2.0))
+        let r = std.f32.max(line, std.f32.max(tear, root))
         let p = breast(way)
-        let r = if last { 0.0086 * grown } else { 0.0036 + 0.0007 * wobble(way * 120.0, 71) }
         let n = breast_normal(way)
-        let m = bloodshot.Transform3D.align_y(p.add(n.mul(r * 0.15)), n)
-        s.instance(d.drop, pose.root.compose(m.scaled(r, r * 0.62, r)), fresh_blood())
+        let m = bloodshot.Transform3D.align_y(p.add(n.mul(r * 0.10)), n)
+        s.instance(d.drop, pose.root.compose(m.scaled(r, r * mix(0.42, 0.62, ui.clamp01(tear / 0.006)), r)), fresh_blood())
     }
 }
 
@@ -252,8 +260,8 @@ pub fn show_gore(d: Gore, mut s: bloodshot.Scene3D, t: f32, pose: Pose) {
     }
 }
 
-/// The four columns light one after another, from the inside out.
+/// The four columns light from the inside out, on two beats of the music.
 pub fn lit(t: f32, i: u64) -> f32 {
-    let turn: f32 = if i == 1 || i == 2 { 0.0 } else { 0.4 }
-    smooth(22.7 + turn, 23.3 + turn, t)
+    let turn = if i == 1 || i == 2 { 0.0 } else { BEAT.to_f32() }
+    smooth(22.70 + turn, 23.24 + turn, t)
 }

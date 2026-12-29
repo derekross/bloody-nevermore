@@ -70,7 +70,7 @@ priv fn raven_at(t: f32) -> Pose {
     if t < 26.0 { return pose }
     // The lunge: off the stone and into the lens.
     let u = ui.clamp01((t - 26.0) / 0.72)
-    let at = rest.origin.lerp(v(0.01, 1.80, -0.42), u * u)
+    let at = rest.origin.lerp(v(0.01, 1.74, -0.42), 0.90 * std.f32.min(1.0, u * u * 1.56) + 0.03 * u)
     let down = std.f32.sin(u * 5.0 + 0.6)
     Pose {
         root: laid(at, v(0.0, mix(0.58, -0.06, smooth(0.0, 0.5, u)), 0.9), v(0.0, 1.0, 0.0), 1.0, 1.0), fan: 0.8, flap: 0.63 * down, hand: 0.5 * std.f32.sin(u * 5.0 - 0.1)
@@ -197,7 +197,7 @@ priv fn title_scene(f: Film, t: f32, mut stage: bloodshot.Stage) {
     show_title(f.title, mut stage.scene3d, t)
 }
 
-priv fn film() -> bloodshot.Scene<Film> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
+priv fn film(wav: Option<str>) -> bloodshot.Scene<Film> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
     let g = bloodshot.Geometry3D {}
     if !bloodshot.register_font_file("$FOLDER/PirataOne-Regular.ttf", GOTHIC) { fail bloodshot.err(bloodshot.ErrorKind.Io, "the title font is missing") }
     let picture = try { std.sys.Fs.read("$FOLDER/columns.png")? } catch { _ => fail bloodshot.err(bloodshot.ErrorKind.Io, "columns.png is missing") }
@@ -205,18 +205,42 @@ priv fn film() -> bloodshot.Scene<Film> needs { std.sys.Fs, bloodshot.TextHost }
         raven: build_raven(mut g)?, chapel: build_chapel(mut g)?, gore: build_gore(mut g, picture)?, title: build_title(mut g)?
         words: [{ let (text, size, face) = WORDS[i]; bloodshot.exact_advance(text, size, face) } for i in 0..4u64]
     }
+    let clips: Vec<bloodshot.AudioClip> = match wav {
+        .Some(path) => {
+            bloodshot.write_wav_i16(path, soundtrack(bloodshot.ms(LONG_MS)))?
+            [bloodshot.AudioClip.single(path)]
+        }
+        .None => []
+    }
     let seq = bloodshot.Seq.new()
     let _ = seq.beat("Rewritten")
     seq.seek(bloodshot.ms(LONG_MS))
     bloodshot.Scene<Film> {
         title: "Rewritten", duration_ns: bloodshot.ms(LONG_MS), rig: move rig, geometry: move g
-        spec: bloodshot.CanvasSpec { fps: bloodshot.Fps(24u32), ..bloodshot.CanvasSpec.hd1080p60() }, tl: seq.compile_timeline()?, audio: []
+        spec: bloodshot.CanvasSpec { fps: bloodshot.Fps(24u32), ..bloodshot.CanvasSpec.hd1080p60() }, tl: seq.compile_timeline()?, audio: clips
         fonts: [bloodshot.FontSpec { slot: GOTHIC, spec: "$FOLDER/PirataOne-Regular.ttf" }]
     }
 }
 
-pub fn main() -> u8 {
-    provide { bloodshot.FilmHost } {
-        try { bloodshot.run_cli(film()?) } catch { e => { std.sys.Stdio.eprintln("Rewritten: ${e.detail}"); 1u8 } }
+/// The sound is made only when a command wants it, in a file that goes away afterwards.
+priv fn run(args: Vec<str>) -> u8 needs {
+    std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Clock,
+    ui.WindowHost, bloodshot.Host, bloodshot.TextHost
+} {
+    let params = try { bloodshot.FilmParams.parse(args)? } catch { u => return cli.report(u) }
+    try {
+        params.apply_cli_overrides()?
+        let .Some(opts) = params.finish()? else { return 0u8 }
+        if !opts.uses_audio() { return bloodshot.run_scene_cli(film(.None)?, opts) }
+        let (pid, nonce) = std.sys.Fs.temp_seed("rewritten")
+        let wav = std.path.join_in(std.path.host_flavor(), std.sys.temp_dir(), "bloodshot-rewritten-${pid}-${nonce}.wav")
+        defer { std.sys.Fs.remove(wav) ?? () }
+        bloodshot.run_scene_cli(film(.Some(wav.clone()))?, opts)
+    } catch {
+        e => { std.sys.Stdio.eprintln("Rewritten: ${e.detail}"); 1u8 }
     }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } { run(std.os.args()) }
 }

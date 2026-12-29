@@ -1,0 +1,392 @@
+/// The film's sound, made from nothing: wind, a bell, wings, a heart, strings, one caw, one drip.
+/// Times are seconds in the film.
+namespace bloodshot.rewritten
+
+priv const RATE: f64 = 48000.0
+/// The moment the blood reaches the floor and the music starts. Cuts at 24.0 and 26.0 lie on its beats.
+priv const DROP: f64 = 20.9
+pub const BEAT: f64 = 3.1 / 6.0
+/// Everything but the echo stops here, where the raven meets the lens.
+priv const BLACK: f64 = 26.74
+/// A drop lets go of the title, and lands below the picture.
+pub const DROP_LEAVES: f32 = 28.72
+priv const DROP_LANDS: f64 = 29.10
+
+priv fn ease(a: f64, b: f64, x: f64) -> f64 {
+    let t = audio.clamp_f64((x - a) / (b - a), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+priv fn fade(t: f64, tau: f64) -> f64 { std.f64.exp(-t / tau) }
+priv fn wave(turns: f64) -> f64 { std.f64.sin(std.f64.TAU * (turns - std.f64.floor(turns))) }
+priv fn loud(db: f64) -> f64 { std.f64.pow(10.0, db / 20.0) }
+priv fn luck(n: u64) -> f64 { hash(n).to_f64() }
+priv fn drift(t: f64, seed: u64) -> f64 { wobble(t.to_f32(), seed).to_f64() }
+
+/// Adds one sample `i` samples after `at`, placed from -1 left to 1 right.
+priv fn dab(mut tr: audio.sfx.Track, at: f64, i: u64, x: f64, pan: f64) {
+    let k = (at * RATE).to_u64() + i
+    if k * 2 + 1 >= tr.samples.len() { return }
+    let a = (pan + 1.0) * 0.25 * std.f64.PI
+    tr.samples[k * 2] = tr.samples[k * 2] + (x * std.f64.cos(a)).to_f32()
+    tr.samples[k * 2 + 1] = tr.samples[k * 2 + 1] + (x * std.f64.sin(a)).to_f32()
+}
+
+/// Wind round the chapel. It drops away when the raven lands.
+priv fn wind(mut tr: audio.sfx.Track) {
+    for side in 0..2u64 {
+        let pan = if side == 0 { -0.8 } else { 0.8 }
+        let low = audio.sfx.biquad_bandpass(RATE, 240.0, 0.8)
+        let body = audio.sfx.biquad_bandpass(RATE, 420.0, 1.6)
+        let whistle = audio.sfx.biquad_bandpass(RATE, 900.0, 14.0)
+        for i in 0..(20.9 * RATE).to_u64() {
+            let t = i.to_f64() / RATE
+            if i % 64 == 0 {
+                let gust = drift(t * 0.55, 300 + side * 7)
+                body.set_bandpass(RATE, 430.0 + 210.0 * gust, 1.6)
+                whistle.set_bandpass(RATE, 860.0 + 260.0 * gust + 60.0 * drift(t * 1.9, 310), 14.0)
+            }
+            let swell = 0.62 + 0.38 * drift(t * 0.55, 300 + side * 7)
+            let there = ease(0.0, 1.6, t) * (1.0 - 0.86 * ease(7.9, 9.0, t)) * (1.0 - ease(18.0, 20.8, t))
+            let n = tr.white_noise()
+            let x = low.step(n) * 0.30 + body.step(n) * 0.42 * swell + whistle.step(n) * 0.26 * swell * swell
+            dab(mut tr, 0.0, i, x * there * loud(-11.0), pan)
+        }
+    }
+}
+
+/// One low church bell: the hum, the strike note and the minor third that makes a bell sound like a bell.
+priv fn bell(mut tr: audio.sfx.Track, at: f64, hz: f64, db: f64) {
+    let parts: [(f64, f64, f64); 10] = [
+        (0.5, 0.75, 4.6), (1.0, 0.80, 3.4), (1.19, 0.62, 2.8), (1.5, 0.34, 2.0), (2.0, 0.85, 2.1)
+        (2.51, 0.30, 1.1), (2.66, 0.26, 1.0), (3.01, 0.32, 0.9), (4.17, 0.22, 0.55), (5.43, 0.14, 0.32)
+    ]
+    let gain = loud(db) * 0.30
+    for i in 0..(7.5 * RATE).to_u64() {
+        let t = i.to_f64() / RATE
+        let l: f64 = 0.0
+        let r: f64 = 0.0
+        for k in 0..parts.len {
+            let (ratio, a, tau) = parts[k]
+            let e = a * fade(t, tau)
+            let f = hz * ratio
+            // Two close voices that beat, one a little to each side.
+            l += e * wave(f * t)
+            r += e * wave((f + 0.23 + 0.11 * k.to_f64()) * t + 0.07)
+        }
+        let clap = tr.white_noise() * fade(t, 0.006) * 0.5
+        let start = ease(0.0, 0.004, t) * (1.0 - ease(6.6, 7.5, t))
+        dab(mut tr, at, i, (l + clap) * gain * start, -0.5)
+        dab(mut tr, at, i, (r + clap) * gain * start, 0.5)
+    }
+}
+
+/// One stroke of the wings, heaviest at `at`.
+priv fn wingbeat(mut tr: audio.sfx.Track, at: f64, db: f64, pan: f64, near: f64) {
+    let air = audio.sfx.biquad_bandpass(RATE, 500.0, 1.1)
+    let vanes = audio.sfx.biquad_highpass(RATE, 2600.0, 0.7)
+    let g = loud(db)
+    for i in 0..(0.30 * RATE).to_u64() {
+        let t = i.to_f64() / RATE
+        if i % 32 == 0 { air.set_bandpass(RATE, 300.0 + 700.0 * fade(t, 0.09) * (0.4 + near), 1.1) }
+        let e = ease(0.0, 0.075, t) * (1.0 - ease(0.085, 0.30, t))
+        let n = tr.white_noise()
+        // The feathers do not hiss evenly; they flutter.
+        let flutter = 0.55 + 0.45 * wave(t * 47.0) * wave(t * 13.0 + 0.2)
+        let push = wave(62.0 * t - 60.0 * t * t) * ease(0.0, 0.05, t) * (1.0 - ease(0.07, 0.24, t))
+        let x = air.step(n) * 1.9 * e + vanes.step(n) * 0.13 * near * e * flutter + push * 0.55 * near
+        dab(mut tr, at - 0.075, i, x * g, pan)
+    }
+}
+
+/// Dry feathers, moved a little.
+priv fn rustle(mut tr: audio.sfx.Track, at: f64, long: f64, db: f64, pan: f64) {
+    let band = audio.sfx.biquad_bandpass(RATE, 3600.0, 0.8)
+    for i in 0..(long * RATE).to_u64() {
+        let t = i.to_f64() / RATE
+        let grain = drift(t * 95.0, 340) * 0.5 + 0.5
+        let x = band.step(tr.white_noise()) * grain * grain * wave(t / long * 0.5)
+        dab(mut tr, at, i, x * loud(db), pan)
+    }
+}
+
+/// A claw on stone.
+priv fn claw(mut tr: audio.sfx.Track, at: f64, db: f64, pan: f64, seed: u64) {
+    let k = 0.85 + 0.35 * luck(seed)
+    for i in 0..(0.09 * RATE).to_u64() {
+        let t = i.to_f64() / RATE
+        let tick = tr.white_noise() * fade(t, 0.0018)
+        let ring = wave(2150.0 * k * t) * fade(t, 0.011) + 0.7 * wave(3570.0 * k * t) * fade(t, 0.008) + 0.5 * wave(5480.0 * k * t) * fade(t, 0.005)
+        dab(mut tr, at, i, (tick * 0.7 + ring * 0.42) * ease(0.0, 0.0006, t) * (1.0 - ease(0.07, 0.09, t)) * loud(db), pan)
+    }
+}
+
+/// Lands: the weight, eight claws in two handfuls, and one drag to find a grip.
+priv fn landing(mut tr: audio.sfx.Track, at: f64) {
+    for i in 0..(0.35 * RATE).to_u64() {
+        let t = i.to_f64() / RATE
+        dab(mut tr, at, i, wave(78.0 * t + 1.1 * (1.0 - fade(t, 0.02))) * fade(t, 0.055) * ease(0.0, 0.003, t) * loud(-10.0), 0.0)
+    }
+    for k in 0..8u64 {
+        let late = if k < 4 { 0.0 } else { 0.085 }
+        claw(mut tr, at + late + 0.034 * luck(k + 40), -19.0 + 5.0 * luck(k + 50), if k < 4 { -0.2 } else { 0.2 }, k + 60)
+    }
+    let band = audio.sfx.biquad_bandpass(RATE, 2900.0, 3.0)
+    for i in 0..(0.21 * RATE).to_u64() {
+        let t = i.to_f64() / RATE
+        // Stone catches the claw many times a second.
+        let snag = std.f64.pow(0.5 + 0.5 * wave(t * 118.0 + 1.5 * drift(t * 40.0, 350)), 6.0)
+        dab(mut tr, at + 0.27, i, band.step(tr.white_noise()) * snag * wave(t / 0.21 * 0.5) * loud(-9.0), 0.12)
+    }
+    claw(mut tr, at + 0.50, -17.0, 0.12, 77)
+}
+
+/// Lub, and `gap` later the lighter dub.
+priv fn heart(mut tr: audio.sfx.Track, at: f64, gap: f64, db: f64) {
+    for half in 0..2u64 {
+        let (root, a, tau, when) = if half == 0 { (47.0f64, 1.0f64, 0.105f64, at) } else { (57.0f64, 0.62f64, 0.075f64, at + gap) }
+        for i in 0..(0.5 * RATE).to_u64() {
+            let t = i.to_f64() / RATE
+            let turns = root * t + 1.0 * (1.0 - fade(t, 0.020))
+            // The octaves let a phone speaker carry it.
+            let x = wave(turns) + 0.42 * wave(turns * 2.0) * fade(t, 0.06) + 0.24 * wave(turns * 3.0) * fade(t, 0.035)
+            dab(mut tr, when, i, x * fade(t, tau) * ease(0.0, 0.004, t) * (1.0 - ease(0.4, 0.5, t)) * a * loud(db), 0.0)
+        }
+    }
+}
+
+/// One small bubble in thick liquid.
+priv fn bubble(mut tr: audio.sfx.Track, at: f64, hz: f64, long: f64, db: f64, pan: f64) {
+    for i in 0..(long * 4.0 * RATE).to_u64() {
+        let t = i.to_f64() / RATE
+        let turns = hz * (t + 0.35 * t * t / long)
+        dab(mut tr, at, i, wave(turns) * ease(0.0, long * 0.25, t) * fade(t, long * 0.6) * loud(db), pan)
+    }
+}
+
+/// The blood itself: a few beads at first, then a run, then quiet once it lies in its channels.
+priv fn pouring(mut tr: audio.sfx.Track) {
+    let t: f64 = 15.1
+    let k: u64 = 0
+    while t < 23.4 {
+        let much = ease(15.0, 19.5, t) * (1.0 - 0.7 * ease(21.0, 23.4, t))
+        bubble(mut tr, t, 170.0 + 620.0 * std.f64.pow(luck(k * 3 + 400), 1.7), 0.018 + 0.040 * luck(k * 3 + 401), -31.0 + 9.0 * much * luck(k * 3 + 402), 1.3 * luck(k * 7 + 403) - 0.65)
+        t += (0.025 + 0.24 * (1.0 - much)) * (0.4 + 1.4 * luck(k * 5 + 404))
+        k += 1
+    }
+    let run = audio.sfx.biquad_bandpass(RATE, 620.0, 1.3)
+    for i in 0..(8.0 * RATE).to_u64() {
+        let t = i.to_f64() / RATE
+        if i % 64 == 0 { run.set_bandpass(RATE, 560.0 + 260.0 * drift(t * 11.0, 360), 1.3) }
+        let e = ease(0.2, 4.6, t) * (1.0 - ease(5.7, 8.0, t)) * (0.55 + 0.45 * drift(t * 17.0, 361))
+        dab(mut tr, 15.0, i, run.step(tr.white_noise()) * e * loud(-20.0), 0.35 * drift(t * 1.3, 362))
+    }
+}
+
+/// A rush of air that opens until `end` and stops there.
+priv fn rush(mut tr: audio.sfx.Track, start: f64, end: f64, low: f64, high: f64, db: f64) {
+    for side in 0..2u64 {
+        let band = audio.sfx.biquad_bandpass(RATE, low, 1.4)
+        let long = end - start
+        for i in 0..(long * RATE).to_u64() {
+            let u = i.to_f64() / RATE / long
+            if i % 32 == 0 { band.set_bandpass(RATE, low * std.f64.pow(high / low, u * u), 1.4) }
+            let e = u * u * u * (1.0 - ease(1.0 - 0.012 / long, 1.0, u))
+            dab(mut tr, start, i, band.step(tr.white_noise()) * e * loud(db), if side == 0 { -0.85 } else { 0.85 })
+        }
+    }
+}
+
+/// The caw. A raven's throat is a rough buzz with a broken half-pitch under it, shaped by a hard, open beak.
+priv fn caw(mut tr: audio.sfx.Track, at: f64, long: f64, db: f64) {
+    let throat = [audio.sfx.biquad_bandpass(RATE, 1150.0, 3.2), audio.sfx.biquad_bandpass(RATE, 1720.0, 4.5)
+        audio.sfx.biquad_bandpass(RATE, 2750.0, 4.0), audio.sfx.biquad_bandpass(RATE, 620.0, 2.0)]
+    let share: [f64; 4] = [1.0, 0.85, 0.42, 0.40]
+    let turns: f64 = 0.0
+    for i in 0..(long * RATE).to_u64() {
+        let t = i.to_f64() / RATE
+        let u = t / long
+        // Up fast, held, and falling off at the end.
+        let hz = 395.0 + 95.0 * ease(0.0, 0.16, u) - 130.0 * ease(0.55, 1.0, u) + 14.0 * drift(t * 60.0, 370)
+        turns += hz / RATE
+        let p = turns - std.f64.floor(turns)
+        // Every second pulse is weaker, which is the croak.
+        let odd = std.f64.floor(turns).to_u64() % 2 == 1
+        let pulse = fade(p, 0.13) * (if odd { 0.58 } else { 1.0 }) - 0.11
+        let rough = 0.58 + 0.42 * wave(t * 74.0 + 0.8 * drift(t * 30.0, 371))
+        let x = pulse * rough + tr.white_noise() * 0.26 * rough
+        let y: f64 = 0.0
+        if i % 64 == 0 {
+            let open = ease(0.0, 0.22, u) * (1.0 - 0.6 * ease(0.6, 1.0, u))
+            throat[0].set_bandpass(RATE, 820.0 + 420.0 * open, 3.2)
+            throat[1].set_bandpass(RATE, 1480.0 + 330.0 * open, 4.5)
+        }
+        for k in 0..4u64 { y += throat[k].step(x) * share[k] }
+        let e = ease(0.0, 0.035, t) * (1.0 - ease(long - 0.13, long, t))
+        dab(mut tr, at, i, std.f64.tanh(y * 2.6) * e * loud(db), 0.0)
+    }
+}
+
+/// A drop into a shallow pool.
+priv fn drip(mut tr: audio.sfx.Track, at: f64, db: f64) {
+    bubble(mut tr, at, 1050.0, 0.014, db - 6.0, 0.05)
+    bubble(mut tr, at + 0.036, 640.0, 0.034, db, -0.05)
+}
+
+/// A short bowed note, the engine under the last part.
+priv fn stroke(mut tr: audio.sfx.Track, at: f64, hz: f64, db: f64, pan: f64) {
+    let a = audio.PolyBlepOsc.new(0.0)
+    let b = audio.PolyBlepOsc.new(0.37)
+    let c = audio.PolyBlepOsc.new(0.71)
+    let soft = audio.LadderFilter.new(900.0, 0.12, 1.1)
+    for i in 0..(0.24 * RATE).to_u64() {
+        let t = i.to_f64() / RATE
+        if i % 32 == 0 { soft.set_params((420.0 + 3600.0 * fade(t, 0.050)).to_f32(), 0.12, 1.1) }
+        let f = hz.to_f32()
+        let x = a.step(.Saw, f, 0.5) + b.step(.Saw, f * 1.0041, 0.5) + c.step(.Saw, f * 0.9957, 0.5)
+        let e = ease(0.0, 0.009, t) * fade(t, 0.085) * (1.0 - ease(0.19, 0.24, t))
+        dab(mut tr, at, i, soft.step(x * 0.33).to_f64() * e * loud(db), pan)
+    }
+}
+
+/// Stops the players dead at `at`; the hall goes on.
+priv fn hush(mut tr: audio.sfx.Track, at: f64) {
+    for i in (at * RATE).to_u64()..tr.frames() {
+        let g = (1.0 - ease(at, at + 0.025, i.to_f64() / RATE)).to_f32()
+        tr.samples[i * 2] = tr.samples[i * 2] * g
+        tr.samples[i * 2 + 1] = tr.samples[i * 2 + 1] * g
+    }
+}
+
+priv fn swell(start_s: f64, crest_s: f64, end_s: f64, hz: f64, level_db: f32, pan: f32) -> bloodshot.Swell {
+    bloodshot.Swell { start_s, crest_s, end_s, hz, level_db, pan }
+}
+
+/// The heart, slow at the wound and quicker with the blood until it is the beat of the music.
+priv fn pulse(mut tr: audio.sfx.Track) {
+    let t: f64 = 10.45
+    while t < DROP - 0.30 {
+        let u = ease(14.6, 20.4, t)
+        heart(mut tr, t, 0.27 - 0.09 * u, -13.0 + 3.0 * u)
+        t += 1.06 - (1.06 - BEAT) * u
+    }
+    for k in 0..12u64 { heart(mut tr, DROP + k.to_f64() * BEAT, BEAT * 0.5, -12.0) }
+}
+
+priv fn music(long_ns: u64) -> bloodshot.Ensemble {
+    let e = bloodshot.Ensemble.new(long_ns)
+    // The bead: one low note under the floor and one thin one far above.
+    e.bronze(swell(10.6, 13.2, 16.5, 73.42, -25.0, -0.2))
+    e.bow(swell(12.3, 14.8, 16.6, 587.33, -24.5, 0.3))
+    // Rewritten: the strings climb over each other.
+    e.bow(swell(14.7, 17.4, 21.0, 73.42, -10.5, -0.3))
+    e.bow(swell(15.9, 19.0, 21.0, 110.0, -11.5, 0.3))
+    e.bow(swell(17.0, 20.5, 21.0, 155.56, -11.5, -0.1))
+    e.bow(bloodshot.Swell { slide_st: 5.0, ..swell(17.8, 20.72, 20.86, 293.66, -10.5, 0.4) })
+    e.bow(bloodshot.Swell { slide_st: 7.0, ..swell(18.4, 20.74, 20.86, 440.0, -11.5, -0.5) })
+    // The drop.
+    e.drum(DROP, 36.71, 1.5, -10.0)
+    e.brass(swell(DROP - 0.01, DROP + 0.16, 24.0, 146.83, -5.5, -0.1), 1.0, 0.75)
+    e.brass(swell(DROP - 0.01, DROP + 0.22, 23.9, 73.42, -13.0, 0.1), 0.0, 0.6)
+    // The wings open.
+    e.drum(24.0, 43.65, 1.3, -8.0)
+    e.brass(swell(23.98, 24.35, 25.2, 116.54, -8.0, 0.1), 0.0, 0.75)
+    e.brass(swell(25.0, 25.8, 27.0, 110.0, -7.0, -0.1), 1.0, 0.85)
+    for k in 0..12u64 {
+        let at = DROP + k.to_f64() * BEAT
+        if k % 2 == 1 { e.drum(at, 61.0, 0.42, -10.0) }
+        if k % 4 == 3 { e.drum(at + BEAT * 0.75, 74.0, 0.30, -13.0) }
+    }
+    // A roll into the lunge.
+    for k in 0..8u64 { e.drum(DROP + 9.0 * BEAT + k.to_f64() * BEAT * 0.125, 68.0 + 2.0 * k.to_f32(), 0.22, -19.0 + 1.1 * k.to_f32()) }
+    // Voices, one pair as each pair of columns lights.
+    let first = DROP + 4.0 * BEAT
+    e.sing(swell(first - 0.30, first + 0.10, 24.3, 293.66, -8.0, -0.3), .O, .A)
+    e.sing(swell(first - 0.30, first + 0.10, 24.3, 220.0, -9.0, 0.3), .O, .A)
+    e.sing(swell(first + BEAT - 0.25, first + BEAT + 0.08, 24.3, 349.23, -8.0, 0.45), .O, .A)
+    e.sing(swell(first + BEAT - 0.25, first + BEAT + 0.08, 24.3, 440.0, -10.0, -0.45), .O, .A)
+    for n in [(233.08f64, -0.4f32), (293.66f64, 0.3f32), (349.23f64, -0.2f32), (466.16f64, 0.4f32)] {
+        let (hz, pan) = n
+        e.sing(swell(23.95, 24.5, 25.35, hz, -7.0, pan), .A, .A)
+        e.bow(swell(23.95, 24.6, 25.35, hz * 2.0, -14.5, -pan))
+    }
+    for n in [(220.0f64, -0.4f32), (277.18f64, 0.3f32), (329.63f64, -0.2f32), (554.37f64, 0.4f32)] {
+        let (hz, pan) = n
+        e.sing(swell(24.95, 26.3, 27.0, hz, -6.0, pan), .A, .A)
+        e.bow(swell(24.95, 26.4, 27.0, hz * 2.0, -13.5, -pan))
+    }
+    let tune: [f64; 16] = [73.42, 73.42, 87.31, 73.42, 77.78, 73.42, 110.0, 73.42, 73.42, 73.42, 87.31, 73.42, 103.83, 73.42, 77.78, 69.30]
+    for k in 0..48u64 {
+        let at = DROP + k.to_f64() * BEAT * 0.25
+        let root = if at < 23.98 { 1.0 } else if at < 25.0 { 0.7937 } else { 0.7492 }
+        let push = if k % 4 == 0 { 0.0 } else { -4.0 }
+        let build = -7.5 + 5.0 * ease(DROP, 25.8, at)
+        stroke(mut e.track, at, tune[k % 16] * root, build + push, -0.35)
+        stroke(mut e.track, at, tune[k % 16] * root * 2.0, build + push - 1.0, 0.35)
+    }
+    // Everyone makes room for the caw.
+    for i in (26.02 * RATE).to_u64()..(BLACK * RATE).to_u64() {
+        let g = (1.0 - 0.62 * ease(26.02, 26.14, i.to_f64() / RATE)).to_f32()
+        e.track.samples[i * 2] = e.track.samples[i * 2] * g
+        e.track.samples[i * 2 + 1] = e.track.samples[i * 2 + 1] * g
+    }
+    hush(mut e.track, BLACK)
+    // The title: one held breath of the same key.
+    e.drum(27.0, 36.71, 1.6, -11.0)
+    for n in [(73.42f64, -0.2f32, -19.0f32), (110.0f64, 0.2f32, -21.0f32), (174.61f64, -0.4f32, -24.0f32), (293.66f64, 0.4f32, -27.0f32)] {
+        let (hz, pan, db) = n
+        e.bow(swell(26.95, 27.7, 29.9, hz, db, pan))
+    }
+    e
+}
+
+priv fn stage_sounds(long_ns: u64) -> audio.sfx.Track {
+    let tr = audio.sfx.Track.new(long_ns, 48000u32)
+    wind(mut tr)
+    bell(mut tr, 1.45, 116.54, -12.0)
+    // The downstroke comes half a turn into every beat of the wings.
+    for k in 0..24u64 {
+        let at = (k.to_f64() + 0.5) / 2.9
+        if at > 2.7 && at < 4.6 { wingbeat(mut tr, at, -27.0, 0.6 - 0.6 * (at - 2.7), 0.0) }
+        if at > 5.0 && at < 8.25 {
+            let close = ease(5.0, 6.4, at)
+            let glide = 1.0 - 0.75 * ease(6.0, 6.5, at) * (1.0 - ease(7.2, 7.6, at))
+            wingbeat(mut tr, at, -20.0 + 11.0 * close + 10.0 * (glide - 1.0), 0.35 - 0.35 * close, close)
+        }
+    }
+    // It passes over the lens.
+    rush(mut tr, 5.6, 6.75, 220.0, 900.0, -9.0)
+    landing(mut tr, 8.30)
+    rustle(mut tr, 8.62, 0.45, -20.0, 0.1)
+    rustle(mut tr, 9.20, 0.24, -25.0, -0.1)
+    rustle(mut tr, 9.70, 0.12, -23.0, 0.0)
+    pouring(mut tr)
+    rush(mut tr, 18.5, DROP - 0.06, 260.0, 5200.0, -7.0)
+    // The wings open, then the lunge.
+    wingbeat(mut tr, 24.42, -9.0, 0.0, 1.0)
+    rustle(mut tr, 24.15, 0.95, -15.0, 0.0)
+    rush(mut tr, 25.0, 26.10, 240.0, 3600.0, -5.0)
+    wingbeat(mut tr, 26.40, -12.0, 0.0, 1.0)
+    caw(mut tr, 26.12, 0.60, 1.5)
+    hush(mut tr, BLACK)
+    drip(mut tr, DROP_LANDS, -9.0)
+    tr
+}
+
+/// The whole soundtrack, `long_ns` long.
+pub fn soundtrack(long_ns: u64) -> audio.Buffer {
+    let out = bloodshot.Ensemble { track: stage_sounds(long_ns) }.hall(4.2, -7.0)
+    let score = music(long_ns).hall(3.4, -11.0).to_buffer()
+    out.mix_buffer(score, 0, 0.0)
+    let beats = audio.sfx.Track.new(long_ns, 48000u32)
+    pulse(mut beats)
+    hush(mut beats, BLACK)
+    out.mix_buffer(beats.to_buffer(), 0, 0.0)
+    let end = out.frames()
+    for i in 0..end {
+        let left = (end - 1 - i).to_f64() / RATE
+        let g = ease(0.0, 0.5, left).to_f32()
+        out.samples[i * 2] = out.samples[i * 2] * g
+        out.samples[i * 2 + 1] = out.samples[i * 2 + 1] * g
+    }
+    out.master_clean(-16.0, -1.6)
+}
