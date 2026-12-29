@@ -2,12 +2,16 @@
 
 # Bloody Nevermore
 
-[Nevermore](https://github.com/derekross/nevermore), the Nostr client built around columns, being ported to
+[Nevermore](https://github.com/derekross/nevermore), the Nostr client built around columns, partly ported to
 [Blood](https://blood-lang.org).
 
 ![Four columns of notes, side by side](docs/columns.png)
 
 *The real window, with made-up notes.*
+
+> **On hold since December 2026.** This is a working experiment, not a coming release. Nevermore is still changing, and
+> Blood is young: its window toolkit cannot show emoji or scroll sideways yet, and its cryptography is unaudited. The port
+> goes on when Blood is further along. [PARITY.md](PARITY.md) shows what works, [PLAN.md](PLAN.md) what is left.
 
 ## Early preview
 
@@ -20,8 +24,8 @@
 - Tried on Linux only.
 - Blood is young. Its TLS and cryptography, and those of the Nostr library used here, are unaudited.
 
-For daily use, take [Nevermore](https://github.com/derekross/nevermore). [PLAN.md](PLAN.md) says what comes next and
-what Blood is missing.
+For daily use, take [Nevermore](https://github.com/derekross/nevermore). [PLAN.md](PLAN.md) says what Blood is
+missing.
 
 ## Build
 
