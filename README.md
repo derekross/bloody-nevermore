@@ -1,10 +1,24 @@
+![Bloody Nevermore: Nostr, written in Blood. Early preview.](docs/title.jpg)
+
 # Bloody Nevermore
 
-A port of [Nevermore](https://github.com/derekross/nevermore), the Nostr client built around columns, to
+[Nevermore](https://github.com/derekross/nevermore), the Nostr client built around columns, being ported to
 [Blood](https://blood-lang.org).
 
-**Early.** It reads: four hashtag columns, live from public relays, with no account. It cannot sign or publish.
-Its TLS and cryptography are unaudited.
+![Four columns of notes, side by side](film/columns.png)
+
+*The real window, with made-up notes.*
+
+## Early preview
+
+- It reads: four hashtag columns, live from public relays, with no account.
+- It cannot sign in, sign or publish yet.
+- No pictures, and emoji, Chinese, Japanese and Korean show as boxes for now.
+- Tried on Linux only.
+- Blood is young. Its TLS and cryptography, and those of the Nostr library used here, are unaudited.
+
+For daily use, take [Nevermore](https://github.com/derekross/nevermore). [PLAN.md](PLAN.md) says what comes next and
+what Blood is missing.
 
 ## Build
 
@@ -16,7 +30,8 @@ blood test
 blood run bloody.main
 ```
 
-Left and Right move between columns.
+Left and Right move between columns. `blood run bloody.demo.main` opens the same window with the made-up notes and
+asks no relay.
 
 For a picture without a window, which waits 8 seconds for the relays first:
 
@@ -38,6 +53,14 @@ film/make.sh
 cd ~/Projects/bloodshot && ./target/rewritten --render rewritten.mp4
 ```
 
-The notes in the glowing columns are made up. They come from `app/demo.blood`.
+At full quality that takes hours, even on a fast graphics card. `BLOODSHOT_SPP=10` in front, with
+`--size 960x540 --scale 1` behind, gives a grainy one in minutes.
 
-[PLAN.md](PLAN.md) says what comes next and what Blood is missing.
+## Thanks
+
+[Blood](https://github.com/anomalyco/blood) and Bloodshot by Anomaly, and
+[bloodstr](https://github.com/nostr-net/bloodstr), the Nostr library underneath.
+
+## License
+
+[MIT](LICENSE). The title's font, Pirata One, is under the [SIL Open Font License](film/fonts/OFL.txt).
