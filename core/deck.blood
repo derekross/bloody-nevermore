@@ -59,6 +59,10 @@ pub struct Deck {
     pub quoted: std.BTreeMap<str, Quoted> = std.BTreeMap.new()
     /// The ID of the next column [[Deck.open]] adds.
     pub next_id: u64 = 1
+    /// Shown in the bar, such as that notes cannot be saved. Empty when all is well.
+    pub notice: str = ""
+    /// Whether no relay can be reached, so that only saved notes show.
+    pub offline: bool = false
 }
 
 pub fn Column.is_thread(c: Column) -> bool { !c.focus.is_empty() }
@@ -225,6 +229,18 @@ pub fn Deck.name_author(mut d: Deck, move key: str, move name: str) {
             if d.columns[c].notes[n].pieces.contains(Piece.Person(key.clone())) {
                 d.columns[c].notes[n].blocks = blocks(d.columns[c].notes[n].pieces, d.names)
             }
+        }
+    }
+}
+
+/// Takes a note off every column, and out of the cards that quote it.
+pub fn Deck.forget(mut d: Deck, id: str) {
+    let _ = d.quoted.remove(id)
+    for c in 0..d.columns.len() {
+        for n in 0..d.columns[c].notes.len() {
+            if d.columns[c].notes[n].id != id { continue }
+            let _ = d.columns[c].notes.remove(n) catch { std.NotFound {} => break }
+            break
         }
     }
 }

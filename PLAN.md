@@ -13,7 +13,7 @@ Nevermore is about 55,000 lines of Rust, 15,000 of QML and 9,300 of Kotlin.
 | Events, NIPs, relays, NIP-46, NIP-47, NIP-77, Blossom, proof of work | [bloodstr](https://github.com/nostr-net/bloodstr) (MIT) | On 0.0.26: 1547 offline tests pass, and 10 wallet tests do not compile (`pkg/nostr/client/wallet/live.blood:183`, `cannot_mutate_immutable_borrow`; it is written for 0.0.25). Not fixed here. Began as a port of rust-nostr, which Nevermore uses. Unaudited, first commit 2026-12-28 |
 | Windows, layout, text, controls | `ui` | Renders on Linux here |
 | Pictures (JPEG, PNG, GIF, WebP) | `image`, `http` | JPEG and PNG shown here; the others from its README |
-| SQLite | `bsqlite` | From its README; no encryption |
+| SQLite | `bsqlite`, under bloodstr's `nostr.sqlite` | Keeps notes here; `sqlite3` reads the file and finds it sound; no encryption |
 | Markdown, regex, MCP | `md`, `regex`, `mcp` | Not looked at |
 
 ## What has to be built
@@ -41,7 +41,8 @@ Each as its own package, so other Blood programs can use it. Blood takes no outs
 2. **Reading.** bloodstr client, profiles, a public feed. No account, nothing signed.
    *Works: columns of hashtags and people, names, links, mentions, quoted notes, threads, pictures on request, and the
    cheap spam rules of nm-trust. To do: articles, moving GIFs, notes that only other relays have.*
-3. **Store.** Columns paint from disk first.
+3. **Store.** Columns paint from disk first. *Works: notes, names and quotes come from disk in the first frame, also
+   offline; deletions are asked for and kept. A file that cannot be opened is left alone, and nothing is saved then.*
 4. **Sign-in.** NIP-46 only, as in Nevermore: no nsec, ever. Needs the Secret Service package.
 5. **Writing.** Notes, replies (kind 1111 only), reactions, reposts. Every signature shown first.
 6. **Trust.** Web of trust, spam, TrustR.

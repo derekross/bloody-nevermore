@@ -36,6 +36,9 @@ blood run bloody.main
 - Left and Right move between columns, with Shift they move the column itself.
 - "Add a column" takes a hashtag or an npub, the × closes one. The list is kept in `~/.config/bloody-nevermore/columns`,
   one a line.
+- Notes and names are kept in `~/.local/share/bloody-nevermore/notes.sqlite`, 20,000 notes at most, so columns fill at
+  once and can be read offline. The file is not encrypted; it holds public notes only. Delete it to start afresh. Notes
+  that their authors have since deleted go when the relays say so.
 - A click on a note, or on a quoted one, opens its thread in a column beside it. Escape closes the thread.
 - Links open in your browser, through `xdg-open`.
 

@@ -9,7 +9,7 @@ test "a column asks for its hashtag" {
 }
 
 test "notes and names reach the deck" {
-    provide { std.sys.Host, nostr.Relays.Memory } {
+    provide { std.sys.Host, nostr.Relays.Memory, nostr.Store.Memory } {
         let keys = nostr.Keys.generate()?
         defer keys.wipe()
         let profile = nostr.Draft { kind: .Metadata, content: "{\"name\":\" Ada \"}" }.sign(keys)?
@@ -28,7 +28,7 @@ test "notes and names reach the deck" {
 }
 
 test "a column follows its relays until it is told to stop" {
-    provide { std.sys.Host, nostr.Relays.Memory } {
+    provide { std.sys.Host, nostr.Relays.Memory, nostr.Store.Memory } {
         let keys = nostr.Keys.generate()?
         defer keys.wipe()
         let _ = nostr.Relays.publish(nostr.Draft { kind: .Metadata, content: "{\"name\":\"Ada\"}" }.sign(keys)?)?
@@ -102,7 +102,7 @@ priv fn said(keys: nostr.Keys, text: str, answers: Vec<Vec<str>>) -> nostr.Event
 }
 
 test "a thread climbs to its root, brings its answers and quotes, and ends when closed" {
-    provide { std.sys.Host, std.tasks.PoolTasks, nostr.Relays.Memory } {
+    provide { std.sys.Host, std.tasks.PoolTasks, nostr.Relays.Memory, nostr.Store.Memory } {
         let keys = nostr.Keys.generate()?
         defer keys.wipe()
         let far = said(keys, "Far away", [])?
@@ -143,7 +143,7 @@ test "a thread climbs to its root, brings its answers and quotes, and ends when 
 }
 
 test "a thread with a note missing goes on from its root" {
-    provide { std.sys.Host, std.tasks.PoolTasks, nostr.Relays.Memory } {
+    provide { std.sys.Host, std.tasks.PoolTasks, nostr.Relays.Memory, nostr.Store.Memory } {
         let keys = nostr.Keys.generate()?
         defer keys.wipe()
         let root = said(keys, "Root", [])?
@@ -167,5 +167,90 @@ test "a thread with a note missing goes on from its root" {
             server.join_ok()
         }
         assert deck.columns[0].notes.len() == 2
+    }
+}
+
+priv fn delete_as(keys: nostr.Keys, id: nostr.EventId)
+    needs { std.sys.Clock, std.sys.Random, nostr.Relays } fails { nostr.Error, nostr.Relays.Error }
+{
+    let draft = nostr.Draft { kind: .Deletion, content: "" }
+    draft.tags.push(Row { fields: ["e", id.to_hex()] })
+    let _ = nostr.Relays.publish(draft.sign(keys)?)?
+}
+
+test "saved notes come first, without a relay that has them, and deleted ones go" {
+    provide { std.sys.Host, std.tasks.PoolTasks, nostr.Relays.Memory, nostr.Store.Memory } {
+        let keys = nostr.Keys.generate()?
+        defer keys.wipe()
+        let inbox: std.sync.Mutex<Vec<News>> = std.sync.Mutex.new([])
+        defer { let _ = inbox.into_inner() }
+        // The relays have none of these: only the disk does.
+        let quoted = nostr.Draft { kind: .TextNote, content: "Quoted" }.sign(keys)?
+        let stays = nostr.Draft { kind: .TextNote, content: "Stays nostr:${quoted.id.to_bech32()}" }.sign(keys)?
+        let goes = nostr.Draft { kind: .TextNote, content: "Goes" }.sign(keys)?
+        let profile = nostr.Draft { kind: .Metadata, content: "{\"name\":\"Ada\"}" }.sign(keys)?
+        keep([quoted.clone(), stays.clone(), goes.clone(), profile], inbox)
+        let source = Source.Person(keys.public_key())
+        let deck = bloody.core.Deck { name: "Home", columns: [] }
+        let column = deck.open(0, source.column())
+        let closed: std.sync.Mutex<std.BTreeSet<u64>> = std.sync.Mutex.new(std.BTreeSet.new())
+        defer { let _ = closed.into_inner() }
+        follow(column, source, inbox, closed, std.sync.Atomic.new(true))
+        collect(mut deck, inbox)
+        assert deck.columns[0].notes.len() == 3
+        assert deck.columns[0].notes[0].author == "Ada" && deck.columns[0].title == "Ada"
+        assert deck.quoted.get_view(quoted.id.to_hex()) is .Some(note) && note.text == "Quoted"
+        // Somebody else's deletion counts for nothing.
+        let other = nostr.Keys.generate()?
+        defer other.wipe()
+        delete_as(keys, goes.id)?
+        delete_as(other, stays.id)?
+        take_back([goes.id, stays.id], inbox)
+        collect(mut deck, inbox)
+        assert deck.columns[0].notes.len() == 2
+        for note in deck.columns[0].notes { assert note.text != "Goes" }
+    }
+}
+
+test "what relays send is saved" {
+    provide { std.sys.Host, std.tasks.PoolTasks, nostr.Relays.Memory, nostr.Store.Memory } {
+        let keys = nostr.Keys.generate()?
+        defer keys.wipe()
+        let note = said(keys, "Keep me", [])?
+        let _ = nostr.Relays.publish(nostr.Draft { kind: .Metadata, content: "{\"name\":\"Ada\"}" }.sign(keys)?)?
+        let source = Source.Person(keys.public_key())
+        let orders: std.sync.Mutex<Vec<Order>> = std.sync.Mutex.new([.Open { column: 1, source }])
+        defer { let _ = orders.into_inner() }
+        let inbox: std.sync.Mutex<Vec<News>> = std.sync.Mutex.new([])
+        defer { let _ = inbox.into_inner() }
+        let stop = std.sync.Atomic.new(false)
+        scope {
+            let server = fork { serve(orders, inbox, stop) }
+            for _ in 0..100u64 {
+                let n: Option<u64> = try nostr.Store.count(nostr.Filter {})
+                if n == .Some(2) { break }
+                std.sys.Clock.sleep(std.time.millis(50))
+            }
+            stop.store(true, .Release)
+            server.join_ok()
+        }
+        assert nostr.Store.event(note.id)?.is_some()
+        assert nostr.Store.count(nostr.Filter { kinds: .Some([.Metadata]) })? == 1
+    }
+}
+
+test "the oldest notes go when there are too many" {
+    provide { std.sys.Host, nostr.Store.Memory } {
+        let keys = nostr.Keys.generate()?
+        defer keys.wipe()
+        for i in 1..11u64 {
+            let draft = nostr.Draft { kind: .TextNote, content: "$i", created_at: .Some(nostr.Timestamp.from_secs(i * 100)) }
+            let _ = nostr.Store.save(draft.sign(keys)?)?
+        }
+        thin_out(10)
+        assert nostr.Store.count(nostr.Filter {})? == 10
+        thin_out(4)
+        let left = nostr.Store.query(nostr.Filter {})?
+        assert left.len() == 4 && left[3].content == "7"
     }
 }

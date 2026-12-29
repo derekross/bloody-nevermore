@@ -1,0 +1,53 @@
+/// What is kept on disk between runs, through `nostr.Store`. Public events only: the file is not encrypted.
+namespace bloody.feed
+
+/// The most notes kept. The oldest go first.
+pub const MOST_SAVED: u64 = 20_000
+
+/// Writes events to disk. Reading goes on if that fails, and the window says so.
+priv fn keep(events: Vec<nostr.Event>, inbox: std.sync.Mutex<Vec<News>>) needs { nostr.Store } {
+    if events.is_empty() { return }
+    let _ = nostr.Store.save_all(events.view_of()) catch { _ => { post(inbox, .Notice("Notes cannot be saved")); return } }
+}
+
+/// What is on disk for these filters, each event once. Nothing if the disk cannot be read: the relays are asked anyway.
+priv fn saved(filters: Vec<nostr.Filter>) -> Vec<nostr.Event> needs { nostr.Store } {
+    let out: Vec<nostr.Event> = []
+    let seen: std.BTreeSet<nostr.EventId> = std.BTreeSet.new()
+    for filter in filters {
+        let found = nostr.Store.query(filter) catch { _ => continue }
+        for event in found { if seen.insert(event.id) { out.push(event.clone()) } }
+    }
+    out
+}
+
+/// Whether the author took this event back, as far as is known here.
+priv fn is_deleted(id: nostr.EventId) -> bool needs { nostr.Store } {
+    let status = nostr.Store.status(id) catch { _ => return false }
+    status is .Deleted
+}
+
+/// Asks the relays which of these saved events their authors have deleted since, and takes those off the cards. The
+/// store checks that a deletion is the author's own.
+priv fn take_back(ids: Vec<nostr.EventId>, inbox: std.sync.Mutex<Vec<News>>)
+    needs { nostr.Relays, nostr.Store, std.sys.Clock }
+{
+    if ids.is_empty() { return }
+    let filter = nostr.Filter { kinds: .Some([.Deletion]) }
+    for id in ids { filter.insert_tag(nostr.TagLetter.E, id.to_hex()) }
+    keep(gather(filter, std.u64.MAX), inbox)
+    for id in ids { if is_deleted(id) { post(inbox, .Gone { id: id.to_hex() }) } }
+}
+
+/// Deletes the oldest notes past `most`. Notes of the same second go together.
+pub fn thin_out(most: u64) needs { nostr.Store } {
+    let notes = nostr.Filter { kinds: .Some([.TextNote, .Comment]) }
+    let n = nostr.Store.count(notes) catch { _ => return }
+    if n <= most || most == 0 { return }
+    let kept = nostr.Store.ids(nostr.Filter { kinds: .Some([.TextNote, .Comment]), limit: .Some(most) }) catch { _ => return }
+    if kept.is_empty() { return }
+    let oldest = kept[kept.len() - 1].1.secs
+    if oldest == 0 { return }
+    let old = nostr.Filter { kinds: .Some([.TextNote, .Comment]), until: .Some(nostr.Timestamp.from_secs(oldest - 1)) }
+    let _ = nostr.Store.delete(old) catch { _ => return }
+}

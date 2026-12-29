@@ -86,6 +86,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         v.row("bar", ui.Box { style: bar, align: .Center }) { mut v =>
             v.text("deck", s.deck.name, name)
             v.space()
+            if s.deck.offline { v.text("offline", "Offline: no relay can be reached", muted) }
+            if !s.deck.notice.is_empty() { v.text("notice", s.deck.notice, muted) }
             v.row("add", ui.Box { w: .Hug, style: gap }) { mut v =>
                 v.on_click(.Adding)
                 v.text("label", if s.adding { "Cancel" } else { "Add a column" }, link)
@@ -410,35 +412,70 @@ priv fn follow_links(links: std.sync.Mutex<Vec<str>>, stop: std.sync.Atomic<bool
     }
 }
 
+/// Tells the window whether any relay is connected, until `stop` is set.
+priv fn watch_relays(client: nostr.client.Client, news: std.sync.Mutex<Vec<bloody.feed.News>>, stop: std.sync.Atomic<bool>)
+    needs { nostr.client.Services }
+{
+    let was = true
+    while !stop.load(.Acquire) {
+        // Comes back as soon as every relay has connected or failed.
+        let n = client.wait_connected(std.time.seconds(3)) catch { _ => return }
+        if (n > 0) != was {
+            was = n > 0
+            news.with { mut list => list.push(.Online(was)) }
+        }
+        std.sys.Clock.sleep(std.time.millis(500))
+    }
+}
+
 /// `BLOODY_SETTLE=1` waits before the first frame: a headless picture has only one.
 priv fn settle_seconds() -> i64 needs { std.sys.Env } {
     if std.sys.Env.var("BLOODY_SETTLE").is_some() { 8 } else { 0 }
 }
 
-pub fn main() -> u8 fails { nostr.client.Error } {
+/// Whether the notes on disk can be opened. The folder is made if it is missing.
+priv fn can_keep(path: str) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    let made: Result<(), std.sys.IoError> = try make_home(path)
+    if made is .Err(_) { return false }
+    let opened: Result<(), nostr.Store.Error> = try { provide { nostr.sqlite.Open(path) } { () } }
+    opened is .Ok(_)
+}
+
+pub fn main() -> u8 fails { nostr.client.Error, nostr.Store.Error } {
     provide { std.sys.Host, std.tasks.PoolTasks, nostr.client.Defaults, ui.WindowHost } {
-        let list = list_path()
-        let desk = Desk { news: std.sync.Mutex.new([]), links: std.sync.Mutex.new([]), wanted: std.sync.Mutex.new([]), pictures: std.sync.Mutex.new([]), orders: std.sync.Mutex.new([]) }
-        defer clear(move desk)
-        let stop = std.sync.Atomic.new(false)
-        nostr.client.run(relays: bloody.feed.RELAYS) { client =>
-            provide { nostr.client.Live(client), http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
-                scope {
-                    let followers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
-                    followers.push_linear(fork { bloody.feed.serve(desk.orders, desk.news, stop) })
-                    followers.push_linear(fork { follow_links(desk.links, stop) })
-                    followers.push_linear(fork { bloody.media.follow(desk.wanted, desk.pictures, stop) })
-                    let state = State { deck: bloody.core.Deck { name: "Home", columns: [] }, now: bloody.feed.unix_now() }
-                    for source in load(list) { open(mut state, MOST_COLUMNS, source.clone()) }
-                    follow_up(mut state, desk, list)
-                    std.sys.Clock.sleep(std.time.seconds(settle_seconds()))
-                    bloody.feed.collect(mut state.deck, desk.news)
-                    let code = show(move state, desk, list)
-                    stop.store(true, .Release)
-                    followers.drain_with { move f => f.join_ok() }
-                    code
-                }
-            }
-        }?
+        let notes = store_path()
+        if can_keep(notes) { provide { nostr.sqlite.Open(notes) } { run("")? } }
+        else { provide { nostr.Store.Memory } { run("Notes cannot be saved")? } }
     }
+}
+
+/// The window and the tasks beside it, until it is closed. `notice` is shown in the bar.
+priv fn run(notice: str) -> u8
+    needs { nostr.Store, nostr.client.Services, std.sys.Host, std.tasks.Tasks, ui.WindowHost } fails { nostr.client.Error }
+{
+    let list = list_path()
+    let desk = Desk { news: std.sync.Mutex.new([]), links: std.sync.Mutex.new([]), wanted: std.sync.Mutex.new([]), pictures: std.sync.Mutex.new([]), orders: std.sync.Mutex.new([]) }
+    defer clear(move desk)
+    let stop = std.sync.Atomic.new(false)
+    nostr.client.run(relays: bloody.feed.RELAYS) { client =>
+        provide { nostr.client.Live(client), http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
+            scope {
+                let followers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+                followers.push_linear(fork { bloody.feed.serve(desk.orders, desk.news, stop) })
+                followers.push_linear(fork { bloody.feed.thin_out(bloody.feed.MOST_SAVED) })
+                followers.push_linear(fork { watch_relays(client, desk.news, stop) })
+                followers.push_linear(fork { follow_links(desk.links, stop) })
+                followers.push_linear(fork { bloody.media.follow(desk.wanted, desk.pictures, stop) })
+                let state = State { deck: bloody.core.Deck { name: "Home", columns: [], notice: notice.clone() }, now: bloody.feed.unix_now() }
+                for source in load(list) { open(mut state, MOST_COLUMNS, source.clone()) }
+                follow_up(mut state, desk, list)
+                std.sys.Clock.sleep(std.time.seconds(settle_seconds()))
+                bloody.feed.collect(mut state.deck, desk.news)
+                let code = show(move state, desk, list)
+                stop.store(true, .Release)
+                followers.drain_with { move f => f.join_ok() }
+                code
+            }
+        }
+    }?
 }
