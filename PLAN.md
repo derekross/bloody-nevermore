@@ -37,6 +37,8 @@ Each as its own package, so other Blood programs can use it. Blood takes no outs
 
 ## Steps
 
+[PARITY.md](PARITY.md) lists Nevermore's features one by one, and which work here.
+
 1. **Deck.** Columns, focus, Gothic colours. *Works.*
 2. **Reading.** bloodstr client, profiles, a public feed. No account, nothing signed.
    *Works: columns of hashtags and people, names, links, mentions, quoted notes, threads, pictures on request, and the
