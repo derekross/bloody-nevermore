@@ -1,0 +1,2 @@
+/// What Bloody Nevermore knows and decides, without a window.
+Package { name: "bloody.core", caps: [] }

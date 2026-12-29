@@ -1,0 +1,210 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "abi"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+      hash: "blake3:b12dd6455b464e246e213db75138ecd6bb65ea6cef4c573bf8699bb48d87f1c7"
+      path: "pkg/abi"
+    }
+    LockedDep {
+      name: "bech32"
+      url: "https://github.com/nostr-net/bloodstr.git"
+      version: "0.1.0"
+      commit: "deb5dd5e82cfadd791c7d8c9282d734d1be65b90"
+      hash: "blake3:b0615938be5a28d37bae9b6edeebd8ba526ae5dc69b9dc425309bbba130fe999"
+      path: "pkg/bech32"
+    }
+    LockedDep {
+      name: "bip340"
+      url: "https://github.com/nostr-net/bloodstr.git"
+      version: "0.1.0"
+      commit: "deb5dd5e82cfadd791c7d8c9282d734d1be65b90"
+      hash: "blake3:af63c23f858bb9360007641f2cb2e08c6921a2c39abc357c452c0a78e5b7dceb"
+      path: "pkg/bip340"
+    }
+    LockedDep {
+      name: "cache"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.26"
+      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+      hash: "blake3:a8ead9064f36449b34ec52f16434dc241f526e5ad6dfcf52e7009abb70bfb1b7"
+      path: "pkg/cache"
+    }
+    LockedDep {
+      name: "ciphers"
+      url: "https://github.com/nostr-net/bloodstr.git"
+      version: "0.1.0"
+      commit: "deb5dd5e82cfadd791c7d8c9282d734d1be65b90"
+      hash: "blake3:f4ad4fc8bd67b9d10ee19138d0543c0d91d7771bc60637d7d1c17afbc15fd324"
+      path: "pkg/ciphers"
+    }
+    LockedDep {
+      name: "color"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+      hash: "blake3:484063e81d436a451d6068e93f7bda269d90cb1a928fab6ea83a7bfb465809d5"
+      path: "pkg/color"
+    }
+    LockedDep {
+      name: "gpu"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+      hash: "blake3:0e9491dc755e3c03694b36e9e23efb6e5827cb254b43209ad15883026c6bedd3"
+      path: "pkg/gpu"
+    }
+    LockedDep {
+      name: "motion"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+      hash: "blake3:ae0fdf7f5fab0cb421a4cd6b2d77927ac693fe5537f883c328c778bf04c022db"
+      path: "pkg/motion"
+    }
+    LockedDep {
+      name: "negentropy"
+      url: "https://github.com/nostr-net/bloodstr.git"
+      version: "0.1.0"
+      commit: "deb5dd5e82cfadd791c7d8c9282d734d1be65b90"
+      hash: "blake3:f259bc47c621532f3bdfa468d14dd65d06379e94340a83f8beb1e24e2eb62580"
+      path: "pkg/negentropy"
+    }
+    LockedDep {
+      name: "nostr"
+      url: "https://github.com/nostr-net/bloodstr.git"
+      version: "0.1.0"
+      commit: "deb5dd5e82cfadd791c7d8c9282d734d1be65b90"
+      hash: "blake3:ae3e3b7f11b2f9181ba2f04763c05811d439d471687495c74b2750ba1db752ee"
+      path: "pkg/nostr"
+      deps: ["bech32", "bip340", "cache", "ciphers", "unicode"]
+      caps: [.Clock, .Random]
+    }
+    LockedDep {
+      name: "nostr.client"
+      url: "https://github.com/nostr-net/bloodstr.git"
+      version: "0.1.0"
+      commit: "deb5dd5e82cfadd791c7d8c9282d734d1be65b90"
+      hash: "blake3:b9790d4a42f26336d289ca4b16239a8dd54385f93e86677ccc5cdc94d1e320d3"
+      path: "pkg/nostr/client"
+      deps: ["cache", "negentropy", "nostr", "schedule", "tls", "wsocket"]
+      caps: [.Clock, .Fs, .Net, .Random, .Scheduler]
+    }
+    LockedDep {
+      name: "schedule"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.26"
+      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+      hash: "blake3:6c4a18901093f6877cc41058199ca413ae592f0f141721b7e60f6efac0acd288"
+      path: "pkg/schedule"
+      caps: [.Clock]
+    }
+    LockedDep {
+      name: "tls"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.26"
+      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+      hash: "blake3:51a776daeb370556ffca449b970638b07023084b3a419c43ab3a1abe1dbda80f"
+      path: "pkg/tls"
+      caps: [.Fs]
+    }
+    LockedDep {
+      name: "tls.io"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.26"
+      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+      hash: "blake3:0c1048d39067478bd68c443b072b155c0ec3a120415415a8251bda7cf7b6f929"
+      path: "pkg/tls/io"
+      deps: ["tls"]
+      caps: [.Fs, .Net]
+    }
+    LockedDep {
+      name: "tls12"
+      url: "https://github.com/nostr-net/bloodstr.git"
+      version: "0.1.0"
+      commit: "deb5dd5e82cfadd791c7d8c9282d734d1be65b90"
+      hash: "blake3:40abba914c9b41447948fc630a81498aed349fbad03dfe909468e44d100071bb"
+      path: "pkg/tls12"
+      deps: ["tls"]
+      caps: [.Clock, .Fs, .Net, .Random]
+    }
+    LockedDep {
+      name: "ui"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.26"
+      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+      hash: "blake3:c7e70351867764d9d21ab7f9c2ee862b37b07a4b2e67b36cfb448fc55125acd1"
+      path: "pkg/ui"
+      deps: ["abi", "color", "gpu", "motion", "ui.authority", "ui.doc", "ui.handoff", "ui.render_plan", "ui.tokens"]
+      allow_ffi: true
+      allow_callbacks: ["blood_ui_live_relayout_cb"]
+    }
+    LockedDep {
+      name: "ui.authority"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+      hash: "blake3:956769adefe0641503da78682715c709f344f15d4fddda0e5fb7a503476c82e3"
+      path: "pkg/ui/authority"
+    }
+    LockedDep {
+      name: "ui.doc"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+      hash: "blake3:f2bbd5fbc98d3a7af4d0d83351490d4330fd3bc95f47197f77f8c871819c850d"
+      path: "pkg/ui/doc"
+    }
+    LockedDep {
+      name: "ui.handoff"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+      hash: "blake3:2c70316937e7668ffcbb8a6ca004480e9f27dd47ff4691f6fe615681a2c1020e"
+      path: "pkg/ui/handoff"
+    }
+    LockedDep {
+      name: "ui.render_plan"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+      hash: "blake3:0cfcb6d2f1c6e4b2ae5d6670d687c077071ce1ff00c7b20812d2d4a5213d7b08"
+      path: "pkg/ui/render_plan"
+      deps: ["gpu"]
+    }
+    LockedDep {
+      name: "ui.tokens"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.26"
+      commit: "5e39bf1df33b6f948a10ad29dc8060682bf0233d"
+      hash: "blake3:639667957deda428cb8f0944907858b626546482ad79fdde497d5796e2c96299"
+      path: "pkg/ui/tokens"
+    }
+    LockedDep {
+      name: "unicode"
+      url: "https://github.com/nostr-net/bloodstr.git"
+      version: "0.1.0"
+      commit: "deb5dd5e82cfadd791c7d8c9282d734d1be65b90"
+      hash: "blake3:96600201a31c16933c2e4ed5063a23275c2da9f624a92f1dd5c8f2240414cb8f"
+      path: "pkg/unicode"
+    }
+    LockedDep {
+      name: "wsocket"
+      url: "https://github.com/nostr-net/bloodstr.git"
+      version: "0.1.0"
+      commit: "deb5dd5e82cfadd791c7d8c9282d734d1be65b90"
+      hash: "blake3:af9aedb4c00ddfd15541a656b6d8f2a42286403c126424bd2e811db015aa2da5"
+      path: "pkg/wsocket"
+      deps: ["tls", "tls.io", "tls12"]
+      caps: [.Clock, .Fs, .Net, .Random]
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+/// Fills the deck from relays. It reads only: nothing here signs or publishes.
+Package {
+    name: "bloody.feed"
+    caps: [.Clock, .Random]
+    deps: [
+        Dep { name: "bloody.core", caps: [] }
+        Dep { name: "nostr", source: .Git { url: "https://github.com/nostr-net/bloodstr.git", rev: "deb5dd5e82cfadd791c7d8c9282d734d1be65b90", path: "pkg/nostr" }, caps: [.Clock, .Random] }
+    ]
+}

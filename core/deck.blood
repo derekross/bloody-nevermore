@@ -1,0 +1,97 @@
+/// The deck: which columns there are, and which of them are on screen.
+namespace bloody.core
+
+pub struct Note {
+    /// Event ID, in hex.
+    pub id: str
+    /// The author's public key, in hex.
+    pub key: str
+    /// Their name, or the short key until it is known.
+    pub author: str
+    /// Seconds since 1970.
+    pub at: u64
+    pub text: str
+}
+
+pub struct Column {
+    pub title: str
+    /// Newest first.
+    pub notes: Vec<Note> = []
+    /// Shown under the title, such as why nothing is coming. Empty when all is well.
+    pub status: str = ""
+}
+
+/// `ui` has no sideways scrolling, so the deck moves by whole columns: `first` is the leftmost one shown.
+pub struct Deck {
+    pub name: str
+    pub columns: Vec<Column>
+    pub first: u64 = 0
+    pub focus: u64 = 0
+    /// Names by public key.
+    pub names: std.BTreeMap<str, str> = std.BTreeMap.new()
+}
+
+/// The most notes a column keeps.
+pub const COLUMN_NOTES: u64 = 200
+
+pub const COLUMN_W: f32 = 320.0
+
+/// How many whole columns fit in `width` points: at least one.
+pub fn columns_fitting(width: f32) -> u64 {
+    let n: u64 = 1
+    let used = COLUMN_W * 2.0
+    while used <= width {
+        n += 1
+        used += COLUMN_W
+    }
+    n
+}
+
+/// Moves the focus to `column` (the last one if it is past the end) and brings it on screen.
+pub fn Deck.show(mut d: Deck, column: u64, fitting: u64) {
+    if d.columns.is_empty() { return }
+    let last = d.columns.len() - 1
+    d.focus = if column > last { last } else { column }
+    if d.focus < d.first { d.first = d.focus }
+    if d.focus >= d.first + fitting { d.first = d.focus + 1 - fitting }
+}
+
+/// Puts a note in its place by time. A note already there is dropped, and so is the oldest past [[COLUMN_NOTES]].
+pub fn Deck.add(mut d: Deck, column: u64, move note: Note) {
+    if column >= d.columns.len() { return }
+    if d.names.get_view(note.key) is .Some(name) { note.author = name.to_owned() }
+    let place = d.columns[column].notes.len()
+    for i in 0..d.columns[column].notes.len() {
+        if d.columns[column].notes[i].id == note.id { return }
+        if place == d.columns[column].notes.len() && d.columns[column].notes[i].at < note.at { place = i }
+    }
+    if place >= COLUMN_NOTES { return }
+    d.columns[column].notes.insert(place, move note) catch { std.NotFound {} => return }
+    if d.columns[column].notes.len() > COLUMN_NOTES { d.columns[column].notes.truncate(COLUMN_NOTES) }
+}
+
+/// Names an author on every card they have, and on those still to come.
+pub fn Deck.name_author(mut d: Deck, move key: str, move name: str) {
+    for c in 0..d.columns.len() {
+        for n in 0..d.columns[c].notes.len() {
+            if d.columns[c].notes[n].key == key { d.columns[c].notes[n].author = name.clone() }
+        }
+    }
+    let _ = d.names.insert(move key, move name)
+}
+
+pub fn Deck.set_status(mut d: Deck, column: u64, move text: str) {
+    if column < d.columns.len() { d.columns[column].status = move text }
+}
+
+/// The start of a key, for authors whose name is not known.
+pub fn short_key(key: str) -> str { if key.len() > 8 { key[0..8].clone() } else { key.clone() } }
+
+/// How long ago `at` was, as `now`, `5m`, `3h` or `2d`. A clock that runs ahead counts as `now`.
+pub fn age(at: u64, now: u64) -> str {
+    let secs = now.saturating_sub(at)
+    if secs < 60 { return "now" }
+    if secs < 3600 { return "${secs / 60}m" }
+    if secs < 86_400 { return "${secs / 3600}h" }
+    "${secs / 86_400}d"
+}

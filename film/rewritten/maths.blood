@@ -1,0 +1,53 @@
+/// Small helpers shared by the film.
+namespace bloodshot.rewritten
+
+pub fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+pub fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+/// 0 before `a`, 1 after `b`, eased between.
+pub fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = ui.clamp01((x - a) / (b - a))
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// A repeatable number in 0..1 for every `n`.
+pub fn hash(n: u64) -> f32 {
+    let x = std.f32.sin((n % 9973).to_f32() * 12.9898 + 4.1414) * 43758.547
+    x - std.f32.floor(x)
+}
+
+/// Smooth noise in -1..1 along a line.
+pub fn wobble(x: f32, seed: u64) -> f32 {
+    let i = std.f32.floor(x)
+    let f = x - i
+    let k = (i + 4096.0).to_u64() + seed * 131
+    mix(hash(k), hash(k + 1), f * f * (3.0 - 2.0 * f)) * 2.0 - 1.0
+}
+
+pub fn ellipsoid(p: bloodshot.V3, c: bloodshot.V3, r: bloodshot.V3) -> f32 {
+    let q = p.sub(c)
+    let k0 = v(q.x / r.x, q.y / r.y, q.z / r.z).length()
+    let k1 = v(q.x / (r.x * r.x), q.y / (r.y * r.y), q.z / (r.z * r.z)).length()
+    if k1 < 0.0001 { return -std.f32.min(r.x, std.f32.min(r.y, r.z)) }
+    k0 * (k0 - 1.0) / k1
+}
+
+/// A capsule whose radius goes from `ra` to `rb`.
+pub fn taper(p: bloodshot.V3, a: bloodshot.V3, b: bloodshot.V3, ra: f32, rb: f32) -> f32 {
+    let ab = b.sub(a)
+    let t = ui.clamp01(p.sub(a).dot(ab) / ab.dot(ab))
+    p.sub(a.add(ab.mul(t))).length() - mix(ra, rb, t)
+}
+
+/// Local +Z runs along `dir` for `len`, local +Y faces `up`, local X is `wide`.
+pub fn laid(at: bloodshot.V3, dir: bloodshot.V3, up: bloodshot.V3, len: f32, wide: f32) -> bloodshot.Transform3D {
+    let z = dir.unit()
+    let x = up.cross(z).unit()
+    let y = z.cross(x)
+    bloodshot.Transform3D { x: x.mul(wide), y: y.mul(len), z: z.mul(len), origin: at }
+}
+
+pub fn turned(axis: bloodshot.V3, angle: f32, p: bloodshot.V3) -> bloodshot.V3 {
+    let (s, c) = std.f32.sin_cos(angle)
+    p.mul(c).add(axis.cross(p).mul(s)).add(axis.mul(axis.dot(p) * (1.0 - c)))
+}

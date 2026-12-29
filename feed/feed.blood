@@ -1,0 +1,142 @@
+/// What relays send, as news for the deck.
+namespace bloody.feed
+
+pub const RELAYS: [str; 3] = ["wss://nos.lol", "wss://relay.damus.io", "wss://relay.primal.net"]
+
+/// What a column asks relays for.
+pub enum Source {
+    Hashtag(str)
+}
+
+pub enum News {
+    Arrived { column: u64, note: bloody.core.Note }
+    Named { key: str, name: str }
+    /// What a column says about itself: empty once it is caught up.
+    Status { column: u64, text: str }
+}
+
+/// How long a follower waits for the next event before it looks up names and whether to stop.
+priv const PATIENCE: u64 = 400_000_000
+
+/// How long relays have to answer a name lookup.
+priv const LOOK_UP_TIME: u64 = 2_000_000_000
+
+/// Stored notes asked for when a column opens.
+priv const STORED: u64 = 40
+
+pub fn Source.title(s: Source) -> str {
+    match s {
+        .Hashtag(tag) => "#${tag}"
+    }
+}
+
+pub fn Source.filter(s: Source) -> nostr.Filter {
+    match s {
+        .Hashtag(tag) => {
+            let f = nostr.Filter { kinds: .Some([.TextNote]), limit: .Some(STORED) }
+            f.insert_tag(nostr.TagLetter.T, tag)
+            f
+        }
+    }
+}
+
+/// An event as a card.
+pub fn to_note(event: nostr.Event) -> bloody.core.Note {
+    let key = event.pubkey.to_hex()
+    bloody.core.Note {
+        id: event.id.to_hex()
+        author: bloody.core.short_key(key)
+        key
+        at: event.created_at.secs
+        text: event.content.clone()
+    }
+}
+
+/// The name a profile goes by, if it has one.
+pub fn profile_name(event: nostr.Event) -> Option<str> {
+    let parsed: Option<nostr.Metadata> = try nostr.Metadata.parse(event)
+    let .Some(profile) = move parsed else { return .None }
+    for field in [profile.display_name, profile.name] {
+        if field is .Some(name) {
+            let trimmed = name.trim()
+            if !trimmed.is_empty() { return .Some(trimmed) }
+        }
+    }
+    .None
+}
+
+/// Follows one column until `stop` is set.
+pub fn follow(column: u64, source: Source, inbox: std.sync.Mutex<Vec<News>>, stop: std.sync.Atomic<bool>)
+    needs { nostr.Relays, std.sys.Clock }
+{
+    let failed: Result<(), nostr.Relays.Error> = try follow_until(column, source, inbox, stop)
+    if failed is .Err(e) { post(inbox, .Status { column, text: "$e" }) }
+}
+
+priv fn follow_until(column: u64, source: Source, inbox: std.sync.Mutex<Vec<News>>, stop: std.sync.Atomic<bool>)
+    needs { nostr.Relays, std.sys.Clock } fails { nostr.Relays.Error }
+{
+    let events = nostr.Relays.subscribe([source.filter()])?
+    defer events.close()
+    let known: std.BTreeSet<nostr.PublicKey> = std.BTreeSet.new()
+    let unnamed: Vec<nostr.PublicKey> = []
+    while !stop.load(.Acquire) {
+        let deadline = std.sys.Clock.now().saturating_add(PATIENCE)
+        match events.next(.Some(deadline))? {
+            .Some(.Event { event, .. }) => {
+                if known.insert(event.pubkey) { unnamed.push(event.pubkey) }
+                post(inbox, .Arrived { column, note: to_note(event) })
+            }
+            .Some(.CaughtUp) => post(inbox, .Status { column, text: "" })
+            .Some(_) => {}
+            .None => {
+                if std.sys.Clock.now() < deadline { return }
+                if !unnamed.is_empty() {
+                    look_up(unnamed, inbox)
+                    unnamed.clear()
+                }
+            }
+        }
+    }
+}
+
+/// Asks for the profiles of `keys`, and passes names on as each relay answers: a fetch would wait for the slowest
+/// relay. Without an answer the cards keep showing the short key.
+priv fn look_up(keys: Vec<nostr.PublicKey>, inbox: std.sync.Mutex<Vec<News>>) needs { nostr.Relays, std.sys.Clock } {
+    let filter = nostr.Filter { kinds: .Some([.Metadata]), authors: .Some(keys.clone()) }
+    let profiles = nostr.Relays.subscribe([filter]) catch { _ => return }
+    defer profiles.close()
+    let newest: std.BTreeMap<nostr.PublicKey, u64> = std.BTreeMap.new()
+    let deadline = std.sys.Clock.now().saturating_add(LOOK_UP_TIME)
+    loop {
+        let next = profiles.next(.Some(deadline)) catch { _ => return }
+        match move next {
+            .Some(.Event { event, .. }) => {
+                let at = event.created_at.secs
+                if newest.get_view(event.pubkey) is .Some(seen) && seen >= at { continue }
+                newest.insert(event.pubkey, at)
+                if profile_name(event) is .Some(name) { post(inbox, .Named { key: event.pubkey.to_hex(), name }) }
+            }
+            .Some(.CaughtUp) => return
+            .Some(_) => {}
+            .None => return
+        }
+    }
+}
+
+priv fn post(inbox: std.sync.Mutex<Vec<News>>, move news: News) { inbox.with { mut list => list.push(move news) } }
+
+/// Takes everything that has arrived and puts it in the deck.
+pub fn collect(mut deck: bloody.core.Deck, inbox: std.sync.Mutex<Vec<News>>) {
+    let news: Vec<News> = inbox.with { mut list => std.mem.take(mut list) }
+    for item in move news {
+        match move item {
+            .Arrived { column, note } => deck.add(column, move note)
+            .Named { key, name } => deck.name_author(move key, move name)
+            .Status { column, text } => deck.set_status(column, move text)
+        }
+    }
+}
+
+/// Seconds since 1970.
+pub fn unix_now() -> u64 needs { std.sys.Clock } { nostr.Timestamp.now().secs }

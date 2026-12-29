@@ -1,0 +1,115 @@
+/// The title: letters swollen with blood, that start to drip.
+namespace bloodshot.rewritten
+
+pub const GOTHIC: u8 = 16
+priv const TW: u64 = 1500
+priv const TH: u64 = 300
+/// Metres per pixel of the drawn title.
+priv const PX: f32 = 0.0012
+priv const PUFF: f32 = 0.016
+
+pub struct Title {
+    priv letters: bloodshot.MeshId
+    priv shaft: bloodshot.MeshId
+    priv drop: bloodshot.MeshId
+    priv card: bloodshot.MeshId
+    /// Where drips hang: x, y, and a seed.
+    priv drips: Vec<(f32, f32)>
+}
+
+priv struct Letters { away: Vec<f32> }
+priv fn Letters.flat(f: Letters, x: f32, y: f32) -> f32 {
+    let a = std.num.clamp<f32>(x / PX + TW.to_f32() * 0.5, 0.0, TW.to_f32() - 2.0)
+    let b = std.num.clamp<f32>(TH.to_f32() * 0.5 - y / PX, 0.0, TH.to_f32() - 2.0)
+    let i = a.to_u64()
+    let j = b.to_u64()
+    let k = j * TW + i
+    let u = a - i.to_f32()
+    mix(mix(f.away[k], f.away[k + 1], u), mix(f.away[k + TW], f.away[k + TW + 1], u), b - j.to_f32()) * PX
+}
+impl bloodshot.SdfField for Letters {
+    fn dist(f: Letters, p: bloodshot.V3) -> f32 {
+        let d = Letters.flat(f, p.x, p.y) + PUFF * 0.8
+        std.f32.sqrt(std.f32.max(d, 0.0) * std.f32.max(d, 0.0) + p.z * p.z) + std.f32.min(d, 0.0) * 0.35 - PUFF
+    }
+}
+
+priv fn near(mut d: Vec<f32>, k: u64, j: u64, c: f32) { if d[j] + c < d[k] { d[k] = d[j] + c } }
+
+/// Distance in pixels to the nearest pixel where `ink` is `want`.
+priv fn spread(ink: [f32], want_ink: bool) -> Vec<f32> {
+    let d = [if (a > 0.5) == want_ink { 0.0 } else { 1.0e6 } for a in ink]
+    for y in 1..TH - 1 { for x in 1..TW - 1 {
+        let k = y * TW + x
+        near(mut d, k, k - 1, 1.0)
+        near(mut d, k, k - TW, 1.0)
+        near(mut d, k, k - TW - 1, 1.4142)
+        near(mut d, k, k - TW + 1, 1.4142)
+    } }
+    for b in 1..TH - 1 { for a in 1..TW - 1 {
+        let k = (TH - 1 - b) * TW + (TW - 1 - a)
+        near(mut d, k, k + 1, 1.0)
+        near(mut d, k, k + TW, 1.0)
+        near(mut d, k, k + TW + 1, 1.4142)
+        near(mut d, k, k + TW - 1, 1.4142)
+    } }
+    d
+}
+
+pub fn build_title(mut g: bloodshot.Geometry3D) -> Title needs { bloodshot.TextHost } fails { bloodshot.Error } {
+    let img = bloodshot.rasterize_text(TW.to_u32(), TH.to_u32(), "Bloody Nevermore", bloodshot.TextRasterOptions {
+        size_px: 230.0, face: GOTHIC, align: .Center, tracking_em: 0.015, x_px: TW.to_f32() * 0.5, y_px: 10.0
+        color: bloodshot.Rgba2D { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    })?
+    let ink = img.a
+    let out = spread(ink, true)
+    let inside = spread(ink, false)
+    // The edge itself lies between pixels; the ink's coverage says where.
+    let away = [if ink[i] > 0.02 && ink[i] < 0.98 { 0.5 - ink[i] } else { (out[i] - inside[i]) - (if out[i] > 0.0 { 0.5 } else { -0.5 }) } for i in 0..ink.len()]
+    let drips: Vec<(f32, f32)> = []
+    for i in 0..15u64 {
+        let want = (0.045 + 0.065 * i.to_f32() + 0.018 * (hash(i + 3) - 0.5)) * TW.to_f32()
+        // The thickest downward end near there.
+        let best = (0.0f32, 0u64, 0u64)
+        for x in (want - 34.0).to_u64()..(want + 34.0).to_u64() {
+            let y = TH - 2
+            while y > 1 && ink[y * TW + x] < 0.5 { y -= 1 }
+            if y < TH / 3 { continue }
+            let deep = inside[(y - 6) * TW + x] + y.to_f32() * 0.05
+            let (b, _, _) = best
+            if deep > b { best = (deep, x, y) }
+        }
+        let (b, x, y) = best
+        if b > 0.0 { drips.push(((x.to_f32() - TW.to_f32() * 0.5) * PX, (TH.to_f32() * 0.5 - y.to_f32()) * PX)) }
+    }
+    let half = TW.to_f32() * 0.5 * PX
+    let tall = TH.to_f32() * 0.5 * PX
+    let solid = bloodshot.sdf_mesh_field(Letters { away }, bloodshot.SdfGrid {
+        min: v(-half, -tall, -0.024), max: v(half, tall, 0.024), nx: 1020u32, ny: 204u32, nz: 28u32
+    })?
+    let shaft = bloodshot.Mesh3D {}
+    shaft.push_tube(v(0.0, 0.0, 0.0), v(0.0, -1.0, 0.0), bloodshot.TubeOptions { r0: 1.0, r1: 0.62, segments: 24, cap: true })
+    Title { letters: g.add(solid.mesh), shaft: g.add(move shaft), drop: g.add(bloodshot.Mesh3D.sphere(1.0, 4)), card: g.add(bloodshot.Mesh3D.panel()), drips }
+}
+
+/// `t` counts from the cut to the title.
+pub fn show_title(c: Title, mut s: bloodshot.Scene3D, t: f32) {
+    let wet = fresh_blood()
+    s.instance(c.letters, bloodshot.Transform3D {}, bloodshot.Material3D { albedo: v(0.55, 0.006, 0.010), ..fresh_blood() })
+    for i in 0..c.drips.len() {
+        let (x, y) = c.drips[i]
+        let start = 0.15 + 0.9 * hash(i * 3 + 1)
+        let full = mix(0.030, 0.150, hash(i * 3 + 2) * hash(i * 3 + 5) + 0.2)
+        let long = full * (1.0 - std.f32.exp(-std.f32.max(0.0, t - start) * 1.1))
+        if long < 0.002 { continue }
+        let r = mix(0.0055, 0.0085, hash(i * 3 + 3))
+        let top = v(x, y + 0.012, 0.004)
+        s.instance(c.shaft, bloodshot.Transform3D.at(top).scaled(r, long + 0.012, r), bloodshot.Material3D { albedo: v(0.55, 0.006, 0.010), ..fresh_blood() })
+        s.instance(c.drop, bloodshot.Transform3D.at(v(x, y - long, 0.004)).scaled(r * 1.12, r * 1.7, r * 1.12), bloodshot.Material3D { albedo: v(0.55, 0.006, 0.010), ..fresh_blood() })
+    }
+    let up = v(0.0, 1.0, 0.0)
+    let on = smooth(0.0, 0.5, t)
+    s.area_light(c.card, v(-1.3, 1.5, 1.4), v(0.0, 0.0, 0.0), up, 1.6, 0.5, v(34.0, 31.0, 36.0).mul(on))
+    s.area_light(c.card, v(0.5, 0.7, 2.6), v(0.0, 0.0, 0.0), up, 1.2, 0.8, v(26.0, 24.0, 26.0).mul(on))
+    s.area_light(c.card, v(1.6, -0.5, 0.9), v(0.0, 0.0, 0.0), up, 0.3, 1.4, v(12.0, 5.0, 26.0).mul(on))
+}

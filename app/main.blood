@@ -1,0 +1,151 @@
+namespace bloody
+
+@derive(Copy, Eq)
+pub enum Msg {
+    Next { fitting: u64 }
+    Prev { fitting: u64 }
+    /// Time to collect what the relays sent.
+    Tick
+}
+
+pub struct State {
+    pub deck: bloody.core.Deck
+    /// Seconds since 1970, for the age of notes.
+    pub now: u64 = 0
+}
+
+/// `ui` cannot be woken from another task, so the window looks for news this often.
+priv const TICK_MS: i64 = 250
+
+/// Gothic, from Nevermore's Skin.qml.
+priv const BG: u32 = 0x08070b
+priv const RAISED: u32 = 0x1a1424
+priv const LINE: u32 = 0x241d2e
+priv const TEXT: u32 = 0xece6f3
+priv const MUTED: u32 = 0xa89eb6
+priv const ACCENT: u32 = 0x9a5cff
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let fitting = bloody.core.columns_fitting(v.width())
+    let end = if s.deck.first + fitting < s.deck.columns.len() { s.deck.first + fitting } else { s.deck.columns.len() }
+    let root = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(BG, 1.0)) })
+    let bar = v.style(ui.Style { pad: ui.Insets.xy(16.0, 12.0) })
+    let name = v.style(ui.Style { color: .Some(ui.Color.from_rgb(TEXT, 1.0)), font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD) })
+    let muted = v.style(ui.Style { color: .Some(ui.Color.from_rgb(MUTED, 1.0)), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        v.row("bar", ui.Box { style: bar, align: .Center }) { mut v =>
+            v.text("deck", s.deck.name, name)
+            v.space()
+            v.text("where", "${s.deck.focus + 1} of ${s.deck.columns.len()}", muted)
+        }
+        v.row("columns", ui.Box { h: .Fill }) { mut v =>
+            for i in s.deck.first..end { draw_column(s.deck.columns[i], i, i == s.deck.focus, s.now, mut v) }
+        }
+    }
+    v.key(ui.KeyIn.Right, ui.Mods {}, .Next { fitting })
+    v.key(ui.KeyIn.Left, ui.Mods {}, .Prev { fitting })
+}
+
+priv fn draw_column(c: bloody.core.Column, i: u64, focused: bool, now: u64, mut v: ui.View<Msg>) {
+    let edge = if focused { ACCENT } else { LINE }
+    let frame = v.style(ui.Style { border_w: 1.0, border: .Some(ui.Color.from_rgb(edge, 1.0)), clip_children: true })
+    let head = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(RAISED, 1.0)), pad: ui.Insets.xy(14.0, 10.0) })
+    let title = v.style(ui.Style { color: .Some(ui.Color.from_rgb(TEXT, 1.0)), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) })
+    let card = v.style(ui.Style { pad: ui.Insets.xy(14.0, 12.0), border_w: 0.5, border: .Some(ui.Color.from_rgb(LINE, 1.0)) })
+    let who = v.style(ui.Style { color: .Some(ui.Color.from_rgb(ACCENT, 1.0)), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) })
+    let when = v.style(ui.Style { color: .Some(ui.Color.from_rgb(MUTED, 1.0)), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let body = v.style(ui.Style { color: .Some(ui.Color.from_rgb(TEXT, 1.0)), font: ui.Font.sized(14.0, ui.FACE_REGULAR) })
+    v.col_ix(i, ui.Box { h: .Fill, style: frame }) { mut v =>
+        v.row("head", ui.Box { style: head }) { mut v => v.text("title", c.title, title) }
+        if !c.status.is_empty() { v.row("status", ui.Box { style: card }) { mut v => v.text("why", c.status, when) } }
+        v.scroll("notes", ui.Box { h: .Fill }) { mut v =>
+            for n in 0..c.notes.len() {
+                v.col_ix(n, ui.Box { style: card, gap: 6.0 }) { mut v =>
+                    v.row("by", ui.Box { align: .Center }) { mut v =>
+                        v.text("author", c.notes[n].author, who)
+                        v.space()
+                        v.text("when", bloody.core.age(c.notes[n].at, now), when)
+                    }
+                    v.text("text", c.notes[n].text, body)
+                }
+            }
+        }
+    }
+}
+
+/// Everything but [[Msg.Tick]], which needs the inbox and the clock.
+pub fn on(mut s: State, msg: Msg) {
+    match msg {
+        .Next { fitting } => s.deck.show(s.deck.focus + 1, fitting)
+        .Prev { fitting } => if s.deck.focus > 0 { s.deck.show(s.deck.focus - 1, fitting) }
+        .Tick => {}
+    }
+}
+
+priv fn sources() -> Vec<bloody.feed.Source> {
+    [.Hashtag("nostr"), .Hashtag("bitcoin"), .Hashtag("introductions"), .Hashtag("asknostr")]
+}
+
+priv fn empty_deck(sources: Vec<bloody.feed.Source>) -> bloody.core.Deck {
+    bloody.core.Deck {
+        name: "Home"
+        columns: [bloody.core.Column { title: source.title(), status: "Asking the relays..." } for source in sources]
+    }
+}
+
+/// Shows the deck until its window is closed. Gives 2 if no window could be opened.
+priv fn show(move state: State, inbox: std.sync.Mutex<Vec<bloody.feed.News>>) -> u8 needs { ui.WindowHost, std.sys.Clock } {
+    let window = ui.Window.open(1280.0, 800.0, "Bloody Nevermore", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    if !window.is_open() { return 2 }
+    defer window.close()
+    // The loop's callbacks cannot ask the clock service, so they count from here.
+    let opened = bloody.feed.unix_now()
+    let started = std.perf.now_ns()
+    let session = ui.Session.open<Msg>(256, 1280.0, 800.0)
+    let first = session.take_cmds()
+    first.after(std.time.millis(TICK_MS), .Tick)
+    session.queue_cmds(move first)
+    // The loop only runs what is queued while it handles an event, so start the timer here.
+    let _ = session.next_send(0)
+    window.run_with(mut session.scene, mut state, 16, draw) { mut s, move msg, move cmds =>
+        if msg == .Tick {
+            bloody.feed.collect(mut s.deck, inbox)
+            s.now = opened + (std.perf.now_ns() - started) / 1_000_000_000
+            cmds.after(std.time.millis(TICK_MS), .Tick)
+        }
+        on(mut s, msg)
+        move cmds
+    }
+    0
+}
+
+/// `BLOODY_SETTLE=1` waits before the first frame: a headless picture has only one.
+priv fn settle_seconds() -> i64 needs { std.sys.Env } {
+    if std.sys.Env.var("BLOODY_SETTLE").is_some() { 8 } else { 0 }
+}
+
+pub fn main() -> u8 fails { nostr.client.Error } {
+    provide { std.sys.Host, std.tasks.PoolTasks, nostr.client.Defaults, ui.WindowHost } {
+        let columns = sources()
+        let inbox: std.sync.Mutex<Vec<bloody.feed.News>> = std.sync.Mutex.new([])
+        defer { let _ = inbox.into_inner() }
+        let stop = std.sync.Atomic.new(false)
+        nostr.client.run(relays: bloody.feed.RELAYS) { client =>
+            provide { nostr.client.Live(client) } {
+                scope {
+                    let followers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
+                    for i in 0..columns.len() {
+                        followers.push_linear(fork { bloody.feed.follow(i, columns[i], inbox, stop) })
+                    }
+                    let state = State { deck: empty_deck(columns), now: bloody.feed.unix_now() }
+                    std.sys.Clock.sleep(std.time.seconds(settle_seconds()))
+                    bloody.feed.collect(mut state.deck, inbox)
+                    let code = show(move state, inbox)
+                    stop.store(true, .Release)
+                    followers.drain_with { move f => f.join_ok() }
+                    code
+                }
+            }
+        }?
+    }
+}

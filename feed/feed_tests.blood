@@ -1,0 +1,41 @@
+namespace bloody.feed
+
+test "a column asks for its hashtag" {
+    let f = Source.Hashtag("nostr").filter()
+    assert f.tags.get_view(nostr.TagLetter.T) is .Some(values) && values.len() == 1 && values[0] == "nostr"
+    assert Source.Hashtag("nostr").title() == "#nostr"
+}
+
+test "notes and names reach the deck" {
+    provide { std.sys.Host, nostr.Relays.Memory } {
+        let keys = nostr.Keys.generate()?
+        defer keys.wipe()
+        let profile = nostr.Draft { kind: .Metadata, content: "{\"name\":\" Ada \"}" }.sign(keys)?
+        assert profile_name(profile) == .Some("Ada")
+        let note = nostr.Draft { kind: .TextNote, content: "Hello from Blood" }.sign(keys)?
+        let inbox: std.sync.Mutex<Vec<News>> = std.sync.Mutex.new([])
+        defer { let _ = inbox.into_inner() }
+        let deck = bloody.core.Deck { name: "Home", columns: [bloody.core.Column { title: "#nostr" }] }
+        post(inbox, .Arrived { column: 0, note: to_note(note) })
+        let _ = nostr.Relays.publish(profile)?
+        look_up([keys.public_key()], inbox)
+        collect(mut deck, inbox)
+        assert deck.columns[0].notes.len() == 1
+        assert deck.columns[0].notes[0].text == "Hello from Blood" && deck.columns[0].notes[0].author == "Ada"
+    }
+}
+
+test "a column follows its relays until it is told to stop" {
+    provide { std.sys.Host, nostr.Relays.Memory } {
+        let keys = nostr.Keys.generate()?
+        defer keys.wipe()
+        let _ = nostr.Relays.publish(nostr.Draft { kind: .Metadata, content: "{\"name\":\"Ada\"}" }.sign(keys)?)?
+        let inbox: std.sync.Mutex<Vec<News>> = std.sync.Mutex.new([])
+        defer { let _ = inbox.into_inner() }
+        look_up([keys.public_key()], inbox)
+        assert inbox.with { mut list => list.len() } == 1
+        let stopped = std.sync.Atomic.new(true)
+        follow(0, .Hashtag("nostr"), inbox, stopped)
+        assert inbox.with { mut list => list.len() } == 1
+    }
+}

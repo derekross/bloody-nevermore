@@ -1,0 +1,430 @@
+/// The ruined chapel. The nave runs along Z: the rose window is at -Z, the camera comes from +Z.
+namespace bloodshot.rewritten
+
+priv const NAVE: f32 = 3.9
+priv const AISLE: f32 = 7.2
+priv const EAST: f32 = -14.0
+priv const BAY: f32 = 4.6
+priv const BAYS: u64 = 6
+priv const SPRING: f32 = 5.0
+priv const ROSE_Y: f32 = 7.6
+priv const ROSE_R: f32 = 2.5
+/// The four channels in the floor, which become the four columns.
+pub const CHANNEL_W: f32 = 1.30
+pub const CHANNEL_L: f32 = 2.90
+pub const CHANNEL_Z: f32 = 0.10
+pub const CHANNEL_STEP: f32 = 1.42
+/// Where the bust stands, and the top of its helmet.
+pub const PLINTH: bloodshot.V3 = bloodshot.V3 { x: 0.0, y: 0.0, z: -2.1 }
+pub const PLINTH_H: f32 = 1.25
+
+pub struct Chapel {
+    priv stone: bloodshot.MeshId
+    priv ribs: bloodshot.MeshId
+    priv floor: Vec<bloodshot.MeshId>
+    priv basin: bloodshot.MeshId
+    priv rubble: bloodshot.MeshId
+    priv tracery: bloodshot.MeshId
+    priv glass: bloodshot.MeshId
+    priv moon: bloodshot.MeshId
+    priv moon_map: bloodshot.Map3D
+    priv plinth: bloodshot.MeshId
+    pub bust: bloodshot.MeshId
+    priv wax: bloodshot.MeshId
+    priv flame: bloodshot.MeshId
+    pub panel: bloodshot.MeshId
+}
+
+/// Points of a pointed arch over `span`, from the left springer to the right one, centred on 0.
+priv fn pointed(span: f32, steps: u64) -> Vec<bloodshot.Point2> {
+    let pts: Vec<bloodshot.Point2> = []
+    let r = span * 1.05
+    let c = r - span * 0.5
+    let top = std.f32.acos(c / r)
+    for i in 0..=steps {
+        let (s, k) = std.f32.sin_cos(top * i.to_f32() / steps.to_f32())
+        pts.push(bloodshot.pt2(c - r * k, r * s))
+    }
+    for i in 1..=steps {
+        let (s, k) = std.f32.sin_cos(top * (1.0 - i.to_f32() / steps.to_f32()))
+        pts.push(bloodshot.pt2(r * k - c, r * s))
+    }
+    pts
+}
+
+priv fn pier() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    m.push_beveled_aabb(v(-0.62, 0.0, -0.62), v(0.62, 0.34, 0.62), 0.04, 2)
+    m.push_beveled_aabb(v(-0.54, 0.34, -0.54), v(0.54, 0.50, 0.54), 0.05, 2)
+    m.push_tube(v(0.0, 0.48, 0.0), v(0.0, SPRING, 0.0), bloodshot.TubeOptions { r0: 0.33, r1: 0.33, segments: 28, cap: false })
+    for i in 0..8u64 {
+        let (s, c) = std.f32.sin_cos(i.to_f32() * std.f32.TAU / 8.0)
+        let r: f32 = if i % 2 == 0 { 0.115 } else { 0.075 }
+        let at = v(0.36 * s, 0.0, 0.36 * c)
+        m.push_tube(at.add(v(0.0, 0.48, 0.0)), at.add(v(0.0, SPRING, 0.0)), bloodshot.TubeOptions { r0: r, r1: r, segments: 16, cap: false })
+        for (y, w) in [(0.54f32, 1.5f32), (0.64f32, 1.25f32), (2.8f32, 1.3f32), (SPRING - 0.42, 1.25f32)] {
+            m.push_mesh(bloodshot.mesh_torus(r * w * 0.86, r * 0.32, 18, 8), bloodshot.Transform3D.at(at.add(v(0.0, y, 0.0))))
+        }
+    }
+    let p: fn(f32, f32) -> bloodshot.Profile3D = { r, y => bloodshot.profile3d(r, y) }
+    m.push_mesh(bloodshot.Mesh3D.lathe([
+        p(0.44, SPRING - 0.38), p(0.47, SPRING - 0.30), p(0.50, SPRING - 0.18), p(0.60, SPRING - 0.06)
+        p(0.68, SPRING), p(0.70, SPRING + 0.05), p(0.70, SPRING + 0.14), p(0.0, SPRING + 0.14)
+    ], 8), bloodshot.Transform3D {}.yaw(std.f32.TAU / 16.0))
+    m
+}
+
+/// A moulded rib along a pointed arch, up to `upto` of its length: a broken one ends in the air.
+priv fn rib(mut m: bloodshot.Mesh3D, span: f32, thick: f32, pose: bloodshot.Transform3D, upto: f32, from_right: bool) {
+    let pts = pointed(span, 18)
+    let n = pts.len()
+    let count = std.num.max<u64>((upto * (n - 1).to_f32()).to_u64(), 2)
+    for (dx, dy, w) in [(0.0f32, 0.0f32, 1.0f32), (0.55f32, 0.35f32, 0.62f32), (-0.55f32, 0.35f32, 0.62f32)] {
+        let knots: Vec<bloodshot.Sweep3D> = []
+        for i in 0..=count {
+            let q = if from_right { pts[n - 1 - i] } else { pts[i] }
+            knots.push(bloodshot.section3d(pose.point(v(q.x, q.y + dy * thick * 2.0, dx * thick * 2.0)), thick * w, thick * w))
+        }
+        m.sweep(knots, pose.vector(v(0.0, 0.0, 1.0)), 10, 3)
+    }
+}
+
+/// The wall over the arcade, with the arches cut out and the top fallen in.
+priv fn arcade() -> bloodshot.Mesh3D {
+    let line: Vec<bloodshot.Point2> = []
+    let long = BAY * BAYS.to_f32()
+    for b in 0..BAYS {
+        let mid = BAY * (b.to_f32() + 0.5)
+        for q in pointed(BAY - 1.05, 12) { line.push(bloodshot.pt2(mid + q.x, SPRING + 0.12 + q.y)) }
+    }
+    let steps: u64 = 60
+    for i in 0..=steps {
+        let t = 1.0 - i.to_f32() / steps.to_f32()
+        let x = long * t
+        let fallen = 1.6 * smooth(-0.1, 0.8, wobble(t * 7.0, 3)) + 0.35 * hash(i + 77)
+        line.push(bloodshot.pt2(x, 11.6 - fallen - 1.2 * smooth(0.45, 1.0, t)))
+    }
+    bloodshot.Mesh3D.extrude_polygon(line, [], bloodshot.ExtrudeOptions { depth: 0.62, bevel: 0.05, bevel_segments: 1, centered: true })
+}
+
+priv fn circle(x: f32, y: f32, r: f32, n: u64) -> Vec<bloodshot.Point2> {
+    [{ let (s, c) = std.f32.sin_cos(i.to_f32() * std.f32.TAU / n.to_f32()); bloodshot.pt2(x + r * c, y + r * s) } for i in 0..n]
+}
+
+priv fn lancet(x: f32, y: f32, w: f32, h: f32) -> Vec<bloodshot.Point2> {
+    let pts = [bloodshot.pt2(x + q.x, y + h + q.y) for q in pointed(w, 10)]
+    pts.push(bloodshot.pt2(x + w * 0.5, y))
+    pts.push(bloodshot.pt2(x - w * 0.5, y))
+    pts
+}
+
+priv fn east_wall() -> bloodshot.Mesh3D {
+    let outer: Vec<bloodshot.Point2> = [bloodshot.pt2(-AISLE - 0.6, -0.2), bloodshot.pt2(AISLE + 0.6, -0.2)]
+    let steps: u64 = 40
+    for i in 0..=steps {
+        let u = 1.0 - 2.0 * i.to_f32() / steps.to_f32()
+        outer.push(bloodshot.pt2(u * (AISLE + 0.6), 17.0 - 7.6 * std.f32.abs(u) - 0.5 * hash(i + 5) - 2.0 * smooth(0.2, 0.7, u) * hash(i + 9)))
+    }
+    let holes: Vec<Vec<bloodshot.Point2>> = [circle(0.0, ROSE_Y, ROSE_R, 72)]
+    for x in [-5.6f32, 5.6f32] { holes.push(lancet(x, 1.6, 1.1, 3.0)) }
+    for x in [-1.7f32, 0.0f32, 1.7f32] { holes.push(lancet(x, 1.5, 0.9, 1.7)) }
+    bloodshot.Mesh3D.extrude_polygon(outer, holes, bloodshot.ExtrudeOptions { depth: 0.9, bevel: 0.06, bevel_segments: 1, centered: true })
+}
+
+priv fn side_wall() -> bloodshot.Mesh3D {
+    let long = BAY * BAYS.to_f32()
+    let outer: Vec<bloodshot.Point2> = [bloodshot.pt2(0.0, -0.2), bloodshot.pt2(long, -0.2)]
+    for i in 0..=40u64 { outer.push(bloodshot.pt2(long * (1.0 - i.to_f32() / 40.0), 7.4 - 0.9 * hash(i + 31))) }
+    let holes: Vec<Vec<bloodshot.Point2>> = []
+    for b in 0..BAYS { holes.push(lancet(BAY * (b.to_f32() + 0.5), 1.9, 1.0, 2.6)) }
+    bloodshot.Mesh3D.extrude_polygon(outer, holes, bloodshot.ExtrudeOptions { depth: 0.6, bevel: 0.04, bevel_segments: 1, centered: true })
+}
+
+priv fn hoop(mut m: bloodshot.Mesh3D, r: f32, thick: f32, x: f32, y: f32) {
+    m.push_mesh(bloodshot.mesh_torus(r, thick, 48, 10), bloodshot.Transform3D { origin: v(x, y, 0.0), ..bloodshot.Transform3D {}.pitch(std.f32.TAU * 0.25) })
+}
+
+/// Stone tracery of the rose, with a few pieces gone.
+priv fn rose() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    hoop(mut m, ROSE_R - 0.02, 0.13, 0.0, 0.0)
+    hoop(mut m, 0.56, 0.085, 0.0, 0.0)
+    for i in 0..12u64 {
+        let (s, c) = std.f32.sin_cos((i.to_f32() + 0.5) * std.f32.TAU / 12.0)
+        let far: f32 = if i == 2 { 1.05 } else if i == 3 { 0.75 } else { ROSE_R }
+        m.push_tube(v(0.56 * s, 0.56 * c, 0.0), v(far * s, far * c, 0.0), bloodshot.TubeOptions { r0: 0.052, r1: 0.062, segments: 10, cap: true })
+        if i != 2 && i != 3 && i != 8 {
+            let (p, q) = std.f32.sin_cos(i.to_f32() * std.f32.TAU / 12.0)
+            hoop(mut m, 0.44, 0.045, 1.86 * p, 1.86 * q)
+        }
+    }
+    m
+}
+
+priv fn panes() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    for i in 0..12u64 {
+        if i == 2 || i == 3 || i == 8 || i == 5 || i == 10 { continue }
+        let (p, q) = std.f32.sin_cos(i.to_f32() * std.f32.TAU / 12.0)
+        m.push_mesh(bloodshot.Mesh3D.disc(0.43, 30), bloodshot.Transform3D { origin: v(1.86 * p, 1.86 * q, 0.0), ..bloodshot.Transform3D {}.pitch(std.f32.TAU * 0.25) })
+    }
+    m
+}
+
+/// Whether a point of the floor belongs to the channels, their gutter, or the stones round them.
+priv fn sunk(x: f32, z: f32) -> bool {
+    std.f32.abs(x) < CHANNEL_STEP * 2.0 + 0.12 && z > PLINTH.z + 0.6 && z < CHANNEL_Z + CHANNEL_L + 0.16
+}
+
+priv fn paving() -> Vec<bloodshot.Mesh3D> {
+    let shades = empty_meshes(3)
+    let size: f32 = 0.74
+    for i in 0..22u64 {
+        for j in 0..42u64 {
+            let seed = i * 101 + j
+            let x = (i.to_f32() - 10.5) * size + 0.37 * (j % 2).to_f32()
+            let z = EAST + 0.4 + j.to_f32() * size
+            if sunk(x - 0.36, z) || sunk(x + 0.36, z) || sunk(x, z - 0.36) || sunk(x, z + 0.36) { continue }
+            let pose = bloodshot.Transform3D { origin: v(x, -0.055 + 0.018 * hash(seed), z), ..bloodshot.Transform3D {}.pitch(0.016 * (hash(seed + 1) - 0.5)) }
+            let k = (hash(seed + 2) * 2.999).to_u64()
+            shades[k].push_beveled_box(v(size - 0.018, 0.11, size - 0.018), 0.012, 2, pose)
+        }
+    }
+    shades
+}
+
+/// The stones that hold the blood: a bed, and rims between the channels.
+priv fn basin() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let half = CHANNEL_STEP * 2.0
+    let top: f32 = -0.004
+    let far = PLINTH.z + 0.45
+    let end = CHANNEL_Z + CHANNEL_L
+    m.push_box(v(-half - 0.9, -0.24, far - 0.4), v(half + 0.9, -0.12, end + 0.9), 1.0)
+    for i in 0..5u64 {
+        let x = (i.to_f32() - 2.0) * CHANNEL_STEP
+        let w = (CHANNEL_STEP - CHANNEL_W) * 0.5
+        m.push_beveled_aabb(v(x - w, -0.13, CHANNEL_Z), v(x + w, top, end), 0.010, 2)
+    }
+    m.push_beveled_aabb(v(-half - 0.8, -0.13, end), v(half + 0.8, top, end + 0.8), 0.012, 2)
+    for side in [-1.0f32, 1.0f32] {
+        let a = side * (half + 0.06)
+        let b = side * (half + 0.8)
+        m.push_beveled_aabb(v(std.f32.min(a, b), -0.13, far), v(std.f32.max(a, b), top, end), 0.012, 2)
+        // Either side of the runnel that leads from the bust to the gutter.
+        let c = side * 0.13
+        let d = side * (half + 0.06)
+        m.push_beveled_aabb(v(std.f32.min(c, d), -0.13, far), v(std.f32.max(c, d), top, CHANNEL_Z - 0.26), 0.012, 2)
+    }
+    m
+}
+
+priv fn rubble() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    for i in 0..260u64 {
+        let side: f32 = if i % 2 == 0 { -1.0 } else { 1.0 }
+        let spread = hash(i * 3)
+        let x = side * (NAVE - 1.1 + 2.6 * spread)
+        let z = EAST + 1.0 + 24.0 * hash(i * 3 + 1)
+        let r = 0.03 + 0.17 * std.f32.pow(hash(i * 3 + 2), 4.0)
+        let pose = bloodshot.Transform3D { origin: v(x, r * 0.35, z), ..bloodshot.Transform3D {}.pitch(6.0 * hash(i + 400)).yaw(6.0 * hash(i + 700)) }
+        m.push_beveled_box(v(r * 2.0, r * mix(1.0, 1.7, hash(i + 90)), r * mix(1.1, 2.2, hash(i + 190))), r * 0.12, 1, pose)
+    }
+    m
+}
+
+/// A goddess in a crested helmet, cut off below the shoulders.
+@derive(Copy)
+pub struct Pallas {}
+impl bloodshot.SdfField for Pallas {
+    fn dist(_f: Pallas, p: bloodshot.V3) -> f32 {
+        let q = v(std.f32.abs(p.x), p.y, p.z)
+        let chest = bloodshot.sdf_smin_cubic(ellipsoid(q, v(0.0, 0.07, -0.01), v(0.25, 0.14, 0.13)), ellipsoid(q, v(0.17, 0.10, -0.01), v(0.10, 0.09, 0.10)), 0.08)
+        let neck = taper(q, v(0.0, 0.16, -0.015), v(0.0, 0.33, 0.0), 0.078, 0.062)
+        let face = ellipsoid(q, v(0.0, 0.415, 0.018), v(0.083, 0.118, 0.098))
+        let chin = ellipsoid(q, v(0.0, 0.335, 0.066), v(0.036, 0.030, 0.034))
+        let nose = taper(p, v(0.0, 0.450, 0.108), v(0.0, 0.398, 0.133), 0.009, 0.015)
+        let brow = taper(q, v(0.004, 0.462, 0.110), v(0.055, 0.458, 0.086), 0.011, 0.008)
+        let lips = ellipsoid(q, v(0.0, 0.368, 0.108), v(0.026, 0.009, 0.012))
+        let socket = ellipsoid(q, v(0.034, 0.440, 0.120), v(0.022, 0.013, 0.022))
+        let ball = ellipsoid(q, v(0.033, 0.438, 0.094), v(0.016, 0.013, 0.014))
+        let head = bloodshot.sdf_smin_cubic(face, chin, 0.04)
+        let h2 = bloodshot.sdf_smin_cubic(bloodshot.sdf_smin_cubic(head, nose, 0.018), brow, 0.020)
+        let h3 = std.f32.min(std.f32.max(h2, -socket), ball)
+        let bare = bloodshot.sdf_smin_cubic(bloodshot.sdf_smin_cubic(h3, lips, 0.010), neck, 0.05)
+        // The helmet is pushed back over the hair and leaves the face free.
+        let dome = ellipsoid(q, v(0.0, 0.475, -0.012), v(0.113, 0.112, 0.138))
+        let opening = ellipsoid(q, v(0.0, 0.380, 0.135), v(0.104, 0.122, 0.125))
+        let guard = ellipsoid(q, v(0.090, 0.385, -0.006), v(0.026, 0.110, 0.074))
+        let visor = taper(q, v(0.0, 0.535, 0.128), v(0.082, 0.500, 0.070), 0.014, 0.012)
+        let helmet = bloodshot.sdf_smin_cubic(std.f32.max(bloodshot.sdf_smin_cubic(dome, guard, 0.03), -opening), visor, 0.018)
+        let r = v(0.0, p.y - 0.470, p.z + 0.030).length()
+        let ridge = std.f32.max(std.f32.max(std.f32.abs(r - 0.112) - 0.022, q.x - 0.017 - 0.002 * std.f32.sin(std.f32.atan2(p.z + 0.03, p.y - 0.47) * 40.0)), 0.455 - p.y - 1.2 * std.f32.max(0.0, -p.z))
+        let locks = ellipsoid(q, v(0.055, 0.28, -0.075), v(0.050, 0.14, 0.045)) + 0.005 * std.f32.sin(p.y * 120.0 + q.x * 90.0)
+        let folds = chest + 0.006 * std.f32.sin((q.x * 0.8 + p.y) * 62.0) * smooth(0.19, 0.05, p.y)
+        let body = bloodshot.sdf_smin_cubic(folds, neck, 0.05)
+        let all = std.f32.min(bloodshot.sdf_smin_cubic(body, bare, 0.02), std.f32.min(std.f32.min(helmet, ridge - 0.002), locks))
+        std.f32.max(all, -p.y)
+    }
+}
+
+priv fn plinth() -> bloodshot.Mesh3D {
+    let p: fn(f32, f32) -> bloodshot.Profile3D = { r, y => bloodshot.profile3d(r, y) }
+    let h = PLINTH_H
+    let m = bloodshot.Mesh3D.lathe_profile([
+        p(0.0, 0.16), p(0.40, 0.16), p(0.42, 0.20), p(0.38, 0.26), p(0.30, 0.30), p(0.27, 0.36), p(0.245, 0.62), p(0.235, 0.92)
+        p(0.25, h - 0.18), p(0.29, h - 0.14), p(0.33, h - 0.08), p(0.34, h - 0.02), p(0.33, h), p(0.0, h)
+    ], bloodshot.LatheOptions { segments: 64u32 })
+    m.push_beveled_aabb(v(-0.46, 0.0, -0.46), v(0.46, 0.16, 0.46), 0.02, 2)
+    m
+}
+
+priv fn candle() -> bloodshot.Mesh3D {
+    let p: fn(f32, f32) -> bloodshot.Profile3D = { r, y => bloodshot.profile3d(r, y) }
+    bloodshot.Mesh3D.lathe([p(0.0, 0.0), p(0.052, 0.0), p(0.046, 0.012), p(0.036, 0.03), p(0.034, 0.5), p(0.036, 0.93), p(0.034, 0.985), p(0.027, 1.0), p(0.018, 0.985), p(0.0, 0.975)], 24)
+}
+
+priv fn moon_map(mut g: bloodshot.Geometry3D) -> bloodshot.Map3D fails { bloodshot.Error } {
+    let w: u64 = 512
+    let h: u64 = 256
+    let px: Vec<u8> = []
+    for y in 0..h {
+        for x in 0..w {
+            let a = x.to_f32() / 34.0
+            let b = y.to_f32() / 34.0
+            let n = wobble(a + 2.2 * wobble(b * 1.3, 3), 1) + 0.8 * wobble(b + 1.8 * wobble(a * 0.9, 4), 2)
+            let fine = wobble(a * 5.0 + b * 3.0, 5) * 0.10 + wobble(b * 6.0 - a * 4.0, 6) * 0.10
+            let k = ui.clamp01(0.80 - 0.20 * smooth(0.0, 0.9, n) + fine * 0.5)
+            px.push((255.0 * k).to_u8())
+            px.push((250.0 * k).to_u8())
+            px.push((255.0 * std.f32.min(1.0, k * 1.04)).to_u8())
+            px.push(255u8)
+        }
+    }
+    g.image(w.to_u32(), h.to_u32(), px)?
+}
+
+/// Local X runs along the nave.
+priv fn along(at: bloodshot.V3) -> bloodshot.Transform3D {
+    bloodshot.Transform3D { x: v(0.0, 0.0, 1.0), y: v(0.0, 1.0, 0.0), z: v(-1.0, 0.0, 0.0), origin: at }
+}
+
+pub fn build_chapel(mut g: bloodshot.Geometry3D) -> Chapel fails { bloodshot.Error } {
+    let stone = bloodshot.Mesh3D {}
+    let ribs = bloodshot.Mesh3D {}
+    let shaft = pier()
+    for side in [-1.0f32, 1.0f32] {
+        for b in 0..=BAYS { stone.push_mesh(shaft, bloodshot.Transform3D.at(v(side * NAVE, 0.0, EAST + BAY * b.to_f32()))) }
+        stone.push_mesh(arcade(), along(v(side * NAVE, 0.0, EAST)))
+        stone.push_mesh(side_wall(), along(v(side * AISLE, 0.0, EAST)))
+        for b in 0..BAYS {
+            let mid = v(side * NAVE, SPRING + 0.12, EAST + BAY * (b.to_f32() + 0.5))
+            rib(mut ribs, BAY - 0.95, 0.10, along(mid.sub(v(side * 0.24, 0.0, 0.0))), 1.0, false)
+        }
+    }
+    stone.push_mesh(east_wall(), bloodshot.Transform3D.at(v(0.0, 0.0, EAST)))
+    // The vault has fallen: a few ribs still cross the nave, others hang broken.
+    for b in 1..=BAYS {
+        let pose = bloodshot.Transform3D.at(v(0.0, SPRING + 0.1, EAST + BAY * b.to_f32()))
+        let whole = b == 1 || b == 3 || b == 6
+        rib(mut ribs, NAVE * 2.0 - 0.7, 0.15, pose, if whole { 1.0 } else { 0.22 + 0.2 * hash(b) }, false)
+        if !whole { rib(mut ribs, NAVE * 2.0 - 0.7, 0.15, pose, 0.16 + 0.26 * hash(b + 20), true) }
+    }
+    let floor: Vec<bloodshot.MeshId> = []
+    for m in move paving() { floor.push(g.add(move m)) }
+    let pallas = bloodshot.sdf_mesh_field(Pallas {}, bloodshot.SdfGrid {
+        min: v(-0.32, -0.02, -0.24), max: v(0.32, 0.66, 0.20), nx: 256u32, ny: 272u32, nz: 176u32
+    })?
+    let flame = bloodshot.Mesh3D.lathe([bloodshot.profile3d(0.0, 0.0), bloodshot.profile3d(0.007, 0.006), bloodshot.profile3d(0.0105, 0.018)
+        bloodshot.profile3d(0.0095, 0.032), bloodshot.profile3d(0.005, 0.052), bloodshot.profile3d(0.0, 0.072)], 16)
+    Chapel {
+        stone: g.add(move stone), ribs: g.add(move ribs), floor
+        basin: g.add(basin()), rubble: g.add(rubble()), tracery: g.add(rose()), glass: g.add(panes())
+        moon: g.add(bloodshot.Mesh3D.sphere(1.0, 4)), moon_map: moon_map(mut g)?
+        plinth: g.add(plinth()), bust: g.add(pallas.mesh), wax: g.add(candle()), flame: g.add(move flame)
+        panel: g.add(bloodshot.Mesh3D.panel())
+    }
+}
+
+/// Clusters of candles: where, and how many.
+priv const CANDLES: [(f32, f32, u64); 8] = [
+    (-3.0, -4.6, 5), (3.1, -5.1, 6), (-3.05, 0.2, 5), (3.05, -0.4, 5), (-3.1, 5.0, 6), (3.0, 4.4, 5), (-1.05, -3.2, 4), (1.15, -3.0, 4)
+]
+
+@derive(Copy)
+pub struct Light {
+    pub t: f32
+    /// Along Z, where the raven is passing: flames bend away behind it.
+    pub gust: Option<f32> = .None
+    /// 1 as lit; candles can go down.
+    pub candles: f32 = 1.0
+    pub moon: f32 = 1.0
+    /// Where the moon stands and how big it is.
+    pub moon_at: bloodshot.V3 = bloodshot.V3 { x: 3.0, y: 27.5, z: -86.0 }
+    pub moon_size: f32 = 6.4
+}
+
+priv fn rough(albedo: bloodshot.V3) -> bloodshot.Material3D { bloodshot.Material3D { albedo, roughness: 0.82 } }
+
+/// The chapel with the moon outside and candles inside.
+pub fn show_chapel(c: Chapel, mut s: bloodshot.Scene3D, l: Light) {
+    let still = bloodshot.Transform3D {}
+    s.instance(c.stone, still, rough(v(0.135, 0.128, 0.150)))
+    s.instance(c.ribs, still, rough(v(0.155, 0.148, 0.168)))
+    for i in 0..3u64 {
+        let k = 0.75 + 0.25 * i.to_f32()
+        s.instance(c.floor[i], still, bloodshot.Material3D {
+            albedo: v(0.085, 0.080, 0.098).mul(k), roughness: 0.42 - 0.08 * i.to_f32(), clearcoat: 0.35, coat_roughness: 0.22
+        })
+    }
+    s.instance(c.basin, still, bloodshot.Material3D { albedo: v(0.060, 0.056, 0.070), roughness: 0.5, clearcoat: 0.25, coat_roughness: 0.25 })
+    s.instance(c.rubble, still, rough(v(0.135, 0.128, 0.150)))
+    let rose = bloodshot.Transform3D.at(v(0.0, ROSE_Y, EAST))
+    s.instance(c.tracery, rose, rough(v(0.10, 0.095, 0.115)))
+    s.instance(c.glass, rose, bloodshot.Material3D { albedo: v(0.30, 0.06, 0.62), roughness: 0.4, diffuse_transmission: 0.8, emission: v(0.045, 0.010, 0.12).mul(l.moon) })
+    let moon = bloodshot.Transform3D { origin: l.moon_at, ..bloodshot.Transform3D {}.yaw(0.7) }
+    s.instance(c.moon, moon.scaled(l.moon_size, l.moon_size, l.moon_size), bloodshot.Material3D {
+        albedo: v(0.0, 0.0, 0.0), emission: v(1.55, 1.42, 1.95).mul(l.moon), emissive_map: c.moon_map
+    })
+    s.instance(c.plinth, bloodshot.Transform3D.at(PLINTH), rough(v(0.19, 0.18, 0.205)))
+    s.instance(c.bust, bloodshot.Transform3D.at(PLINTH.add(v(0.0, PLINTH_H, 0.0))), bloodshot.Material3D {
+        albedo: v(0.46, 0.44, 0.48), roughness: 0.48, clearcoat: 0.15, coat_roughness: 0.3
+    })
+    // A far lamp instead of a sun: a sun would show its own disc beside the moon.
+    s.point_light(c.panel, bloodshot.PointLight3D {
+        position: v(1.55, 37.6, -74.0), intensity: v(1.35, 1.12, 2.55).mul(7000.0 * l.moon), softening2: 0.01, radius: 0.55
+    })
+
+    for i in 0..CANDLES.len() {
+        let (x, z, n) = CANDLES[i]
+        for k in 0..n {
+            let seed = i * 17 + k
+            let a = k.to_f32() * 2.4 + i.to_f32()
+            let r = 0.10 + 0.13 * hash(seed)
+            let at = v(x + r * std.f32.cos(a), 0.0, z + r * std.f32.sin(a))
+            let tall = mix(0.10, 0.46, hash(seed + 3))
+            s.instance(c.wax, bloodshot.Transform3D { origin: at, ..still }.scaled(1.0, tall, 1.0), bloodshot.Material3D {
+                albedo: v(0.62, 0.52, 0.40), roughness: 0.45, emission: v(0.30, 0.10, 0.02).mul(0.12 * l.candles)
+            })
+            let blown = if l.gust is .Some(g) { 1.25 * std.f32.exp(-(z - g + 0.5) * (z - g + 0.5) * 0.5) } else { 0.0 }
+            let sway = 0.10 * wobble(l.t * 5.0 + seed.to_f32() * 7.0, 8)
+            let up = v(sway, 1.0, 0.08 * wobble(l.t * 6.0 + seed.to_f32() * 3.0, 9) + blown)
+            let tongue = bloodshot.Transform3D.align_y(at.add(v(0.0, tall + 0.004, 0.0)), up)
+            let size = (0.9 + 0.12 * wobble(l.t * 9.0 + seed.to_f32() * 5.0, 10)) * (1.0 - 0.45 * std.f32.min(1.0, blown)) * l.candles
+            s.instance(c.flame, tongue.scaled(size, size * 1.1, size), bloodshot.Material3D { albedo: v(0.0, 0.0, 0.0), emission: v(15.0, 5.6, 1.2) })
+        }
+        let flicker = 1.0 + 0.12 * wobble(l.t * 8.0 + i.to_f32() * 11.0, 12)
+        s.point_light(c.panel, bloodshot.PointLight3D {
+            position: v(x, 0.62, z), intensity: v(1.10, 0.42, 0.095).mul(1.5 * flicker * l.candles), softening2: 0.01, radius: 0.06
+        })
+    }
+}
+
+/// The night outside, and the haze in the nave.
+pub fn night(spp: u32) -> bloodshot.Trace3D {
+    bloodshot.Trace3D {
+        spp, bounces: 4u32, denoise_passes: 2u32, coverage_filter: 0.5, firefly_limit: 8.0
+        environment: v(0.012, 0.009, 0.026), zenith: v(0.020, 0.014, 0.050), exposure: 1.6
+        fog: bloodshot.Fog { density: 0.020, height_falloff: 0.10, color: v(0.035, 0.024, 0.075), max_opacity: 0.8 }
+    }
+}

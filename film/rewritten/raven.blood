@@ -1,0 +1,420 @@
+/// The raven. Metres; it looks along +Z with +Y up. Its left wing is on +X.
+namespace bloodshot.rewritten
+
+/// How many rings of feathers the blood crosses, one after another.
+priv const BANDS: u64 = 18
+/// Where the first bead wells up, on the breast.
+pub const WOUND: bloodshot.V3 = bloodshot.V3 { x: 0.034, y: -0.005, z: 0.150 }
+priv const NECK: bloodshot.V3 = bloodshot.V3 { x: 0.0, y: 0.066, z: 0.196 }
+
+pub struct Raven {
+    priv body: bloodshot.MeshId
+    priv skull: bloodshot.MeshId
+    priv plumage: Vec<bloodshot.MeshId>
+    priv hood: Vec<bloodshot.MeshId>
+    priv flight: bloodshot.MeshId
+    priv covert: bloodshot.MeshId
+    priv beak: bloodshot.MeshId
+    priv jaw: bloodshot.MeshId
+    priv eye: bloodshot.MeshId
+    priv lid: bloodshot.MeshId
+    priv iris: bloodshot.MeshId
+    priv legs: bloodshot.MeshId
+}
+
+@derive(Copy)
+pub struct Pose {
+    pub root: bloodshot.Transform3D = bloodshot.Transform3D {}
+    /// Head turn in radians: left, up, tilt.
+    pub yaw: f32 = 0.0
+    pub nod: f32 = 0.0
+    pub tilt: f32 = 0.0
+    /// Wing angle above level, and that of the hand, which follows late.
+    pub flap: f32 = 0.0
+    pub hand: f32 = 0.0
+    /// 0 spread, 1 folded.
+    pub fold: f32 = 0.0
+    pub fan: f32 = 0.3
+    pub gape: f32 = 0.0
+    /// How far the blood has crossed the feathers, 0 to 1.
+    pub blood: f32 = 0.0
+    pub red_eye: f32 = 0.0
+    /// The point between the feet, in the world, once it stands.
+    pub stand: Option<bloodshot.V3> = .None
+}
+
+@derive(Copy)
+priv struct Trunk {}
+impl bloodshot.SdfField for Trunk {
+    fn dist(_f: Trunk, p: bloodshot.V3) -> f32 {
+        let chest = ellipsoid(p, v(0.0, 0.0, 0.055), v(0.076, 0.080, 0.125))
+        let rump = ellipsoid(p, v(0.0, 0.006, -0.075), v(0.056, 0.054, 0.120))
+        let neck = taper(p, v(0.0, 0.026, 0.120), NECK, 0.060, 0.043)
+        bloodshot.sdf_smin_cubic(bloodshot.sdf_smin_cubic(chest, rump, 0.12), neck, 0.07)
+    }
+}
+
+@derive(Copy)
+priv struct Skull {}
+impl bloodshot.SdfField for Skull {
+    fn dist(_f: Skull, p: bloodshot.V3) -> f32 {
+        let crown = ellipsoid(p, v(0.0, 0.014, 0.030), v(0.034, 0.035, 0.050))
+        let nape = ellipsoid(p, v(0.0, 0.0, 0.0), v(0.043, 0.042, 0.045))
+        let throat = ellipsoid(p, v(0.0, -0.016, 0.022), v(0.029, 0.028, 0.045))
+        let face = taper(p, v(0.0, 0.010, 0.055), v(0.0, 0.006, 0.085), 0.024, 0.012)
+        let a = bloodshot.sdf_smin_cubic(crown, nape, 0.03)
+        bloodshot.sdf_smin_cubic(bloodshot.sdf_smin_cubic(a, throat, 0.03), face, 0.02)
+    }
+}
+
+/// One feather: quill at the origin, unit length along +Z, unit half width along X.
+priv fn feather(rows: u64, cols: u64, point: f32, bow: f32, barbs: f32) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    for i in 0..=rows {
+        let t = i.to_f32() / rows.to_f32()
+        let grow = std.f32.sqrt(ui.clamp01((t - 0.015) * 7.0))
+        let tip = std.f32.sqrt(ui.clamp01(1.0 - std.f32.pow(t, point)))
+        let half = 0.03 + 0.97 * grow * tip
+        for j in 0..=cols {
+            let u = 2.0 * j.to_f32() / cols.to_f32() - 1.0
+            let a = std.f32.abs(u)
+            // Barbs leave the quill at a slant, so the edge falls behind the middle, and it is a little torn.
+            let torn = if a > 0.9 { 0.004 * hash(i * 7 + j) } else { 0.0 }
+            let z = t - 0.10 * a * half * (1.0 - t) - torn
+            let quill = 0.020 * (1.0 - t) * std.f32.max(0.0, 1.0 - a * 14.0 * half)
+            let y = quill - 0.035 * u * u * half - bow * t * t
+            let slant = std.f32.sin((t + 0.30 * a) * barbs)
+            let side = if u < 0.0 { -1.0 } else { 1.0 }
+            let n = v(0.12 * u + 0.05 * side * slant, 1.0, 2.0 * bow * t + 0.09 * slant).unit()
+            m.vertex(v(u * half, y, z), n, 0.5 + 0.5 * u, t)
+        }
+    }
+    let w = cols + 1
+    for i in 0..rows {
+        for j in 0..cols {
+            let a = i * w + j
+            m.triangle(a, a + w, a + 1)
+            m.triangle(a + 1, a + w, a + w + 1)
+        }
+    }
+    m
+}
+
+priv fn slope<F: bloodshot.SdfField>(f: F, p: bloodshot.V3) -> bloodshot.V3 {
+    let e: f32 = 0.0015
+    v(bloodshot.SdfField.dist(f, v(p.x + e, p.y, p.z)) - bloodshot.SdfField.dist(f, v(p.x - e, p.y, p.z))
+      bloodshot.SdfField.dist(f, v(p.x, p.y + e, p.z)) - bloodshot.SdfField.dist(f, v(p.x, p.y - e, p.z))
+      bloodshot.SdfField.dist(f, v(p.x, p.y, p.z + e)) - bloodshot.SdfField.dist(f, v(p.x, p.y, p.z - e))).unit()
+}
+
+/// Walks out of the body from `from` along `dir` until the skin.
+priv fn skin<F: bloodshot.SdfField>(f: F, from: bloodshot.V3, dir: bloodshot.V3) -> bloodshot.V3 {
+    let p = from
+    for _ in 0..48 {
+        let d = bloodshot.SdfField.dist(f, p)
+        if d > -0.0004 { break }
+        p = p.add(dir.mul(std.f32.max(0.0004, -d * 0.8)))
+    }
+    p
+}
+
+/// Lays a feather on the skin at `p`, its tip towards `flow` and lifted by `lift`.
+priv fn lay(mut m: bloodshot.Mesh3D, vane: bloodshot.Mesh3D, p: bloodshot.V3, n: bloodshot.V3, flow: bloodshot.V3,
+            lift: f32, len: f32, wide: f32, sink: f32) {
+    let along = flow.sub(n.mul(flow.dot(n))).unit()
+    let dir = along.add(n.mul(lift)).unit()
+    m.push_mesh(vane, laid(p.sub(n.mul(sink)), dir, n, len, wide))
+}
+
+/// When the blood reaches a place on the body, 0 to 1.
+priv fn arrival(p: bloodshot.V3, seed: u64) -> f32 { ui.clamp01(p.distance(WOUND) / 0.34 + 0.10 * (hash(seed) - 0.5)) }
+
+pub fn empty_meshes(n: u64) -> Vec<bloodshot.Mesh3D> {
+    let all: Vec<bloodshot.Mesh3D> = []
+    for _ in 0..n { all.push(bloodshot.Mesh3D {}) }
+    all
+}
+
+priv fn dress_body() -> Vec<bloodshot.Mesh3D> {
+    let bands = empty_meshes(BANDS)
+    let vane = feather(14, 6, 3.2, 0.07, 0.0)
+    let hackle = feather(14, 4, 1.6, 0.05, 0.0)
+    let rows: u64 = 46
+    for i in 0..rows {
+        let t = i.to_f32() / (rows - 1).to_f32()
+        // From the tail forwards, so that each row lies over the one behind it.
+        let z = mix(-0.185, 0.205, t)
+        let axis = v(0.0, mix(0.004, 0.062, smooth(0.08, 0.20, z)), z)
+        let around: u64 = 34
+        for j in 0..around {
+            let seed = i * 97 + j
+            let a = (j.to_f32() + 0.5 * (i % 2).to_f32() + 0.45 * (hash(seed) - 0.5)) / around.to_f32() * std.f32.TAU
+            let (s, c) = std.f32.sin_cos(a)
+            let p = skin(Trunk {}, axis, v(s, c, 0.0))
+            let n = slope(Trunk {}, p)
+            let throat = smooth(0.10, 0.18, z) * smooth(0.2, -0.5, n.y)
+            let len = mix(0.056, 0.036, smooth(0.02, 0.20, z)) * mix(0.85, 1.15, hash(seed + 11)) * mix(1.0, 1.35, throat)
+            let wide = mix(0.0150, 0.0085, smooth(0.0, 0.20, z)) * mix(1.0, 0.62, throat)
+            let flow = v(0.10 * (hash(seed + 5) - 0.5), -0.10 * (1.0 - n.y), -1.0)
+            let lift = mix(0.10, 0.26, throat) + 0.10 * hash(seed + 3)
+            let band = std.num.min<u64>((arrival(p, seed) * BANDS.to_f32()).to_u64(), BANDS - 1)
+            if throat > 0.4 { lay(mut bands[band], hackle, p, n, flow, lift, len, wide, 0.002) }
+            else { lay(mut bands[band], vane, p, n, flow, lift, len, wide, 0.002) }
+        }
+    }
+    bands
+}
+
+priv const HOODS: u64 = 5
+priv fn dress_head() -> Vec<bloodshot.Mesh3D> {
+    let bands = empty_meshes(HOODS)
+    let vane = feather(8, 4, 2.4, 0.03, 0.0)
+    let count: u64 = 2600
+    for i in 0..count {
+        // Even spacing over a sphere, from the back of the head forwards.
+        let z = 2.0 * (i.to_f32() + 0.5) / count.to_f32() - 1.0
+        let r = std.f32.sqrt(1.0 - z * z)
+        let (s, c) = std.f32.sin_cos(i.to_f32() * 2.3999632)
+        let p = skin(Skull {}, v(0.0, 0.006, 0.020), v(s * r, c * r, z))
+        if p.z > 0.098 { continue }
+        let eye = v(std.f32.abs(p.x) - 0.031, p.y - 0.021, p.z - 0.050)
+        if eye.length() < 0.0095 { continue }
+        let n = slope(Skull {}, p)
+        let beard = smooth(0.1, -0.6, n.y) * smooth(-0.02, 0.03, p.z)
+        let bristle = smooth(0.062, 0.082, p.z)
+        let len = mix(0.0165, 0.0100, smooth(0.0, 0.07, p.z)) * mix(1.0, 2.3, beard) * mix(1.0, 1.5, bristle)
+        let flow = if bristle > 0.5 { v(0.0, 0.0, 1.0) } else { v(0.0, -0.10, -1.0) }
+        let band = std.num.min<u64>((ui.clamp01((p.z + 0.04) / 0.13 + 0.2 * (hash(i) - 0.5)) * HOODS.to_f32()).to_u64(), HOODS - 1)
+        lay(mut bands[band], vane, p, n, flow, 0.17 + 0.14 * beard + 0.06 * hash(i + 9), len, 0.0036, 0.0)
+    }
+    bands
+}
+
+/// The bill, as a curved spine with an oval section. `upper` has the hooked tip.
+priv fn bill(upper: bool) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let knots: Vec<bloodshot.Sweep3D> = []
+    let n: u64 = 14
+    for i in 0..=n {
+        let t = i.to_f32() / n.to_f32()
+        let thin = std.f32.sqrt(ui.clamp01(1.0 - t * t * 0.985))
+        let c = if upper { v(0.0, 0.0165 - 0.004 * t - 0.018 * t * t * t, 0.066 + 0.080 * t) }
+                else { v(0.0, 0.0015 - 0.003 * t + 0.001 * t * t, 0.062 + 0.070 * t) }
+        knots.push(if upper { bloodshot.section3d(c, 0.0118 * thin, 0.0130 * thin) }
+                   else { bloodshot.section3d(c, 0.0100 * thin, 0.0062 * thin) })
+    }
+    m.sweep(knots, v(1.0, 0.0, 0.0), 24, 4)
+    m
+}
+
+/// Both feet, standing with the toes at y = 0 below the root.
+priv fn feet() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    for side in [-1.0f32, 1.0f32] {
+        let ankle = v(side * 0.036, 0.012, 0.0)
+        let shin: Vec<bloodshot.Sweep3D> = []
+        for i in 0..=10 {
+            let t = i.to_f32() / 10.0
+            let r = 0.0052 + 0.0008 * std.f32.sin(t * 40.0) + 0.012 * smooth(0.6, 1.0, t)
+            shin.push(bloodshot.section3d(ankle.lerp(v(side * 0.034, 0.105, -0.030), t), r, r))
+        }
+        m.sweep(shin, v(1.0, 0.0, 0.0), 12, 3)
+        for (turn, long) in [(-0.42f32, 0.046f32), (0.0f32, 0.056f32), (0.42f32, 0.046f32), (3.14159f32, 0.036f32)] {
+            let (s, c) = std.f32.sin_cos(turn + side * 0.12)
+            let toe: Vec<bloodshot.Sweep3D> = []
+            for i in 0..=14 {
+                let t = i.to_f32() / 14.0
+                let claw = smooth(0.70, 0.76, t)
+                let knuckle = 0.0009 * std.f32.sin(t * 26.0) * (1.0 - claw)
+                let r = mix(0.0050 + knuckle, 0.0036 * (1.0 - smooth(0.74, 1.0, t)) + 0.0003, claw)
+                let rise = 0.0095 * (1.0 - t) + 0.004 * std.f32.sin(t * 6.0) * (1.0 - t) - 0.007 * claw * t
+                toe.push(bloodshot.section3d(ankle.add(v(s * long * t, rise - 0.012 + 0.003, c * long * t)), r, r))
+            }
+            m.sweep(toe, v(c, 0.0, -s), 10, 3)
+        }
+    }
+    m
+}
+
+pub fn build_raven(mut g: bloodshot.Geometry3D) -> Raven fails { bloodshot.Error } {
+    let trunk = bloodshot.sdf_mesh_field(Trunk {}, bloodshot.SdfGrid {
+        min: v(-0.12, -0.12, -0.24), max: v(0.12, 0.14, 0.28), nx: 64u32, ny: 72u32, nz: 136u32
+    })?
+    let skull = bloodshot.sdf_mesh_field(Skull {}, bloodshot.SdfGrid {
+        min: v(-0.07, -0.07, -0.07), max: v(0.07, 0.07, 0.12), nx: 72u32, ny: 72u32, nz: 96u32
+    })?
+    let plumage: Vec<bloodshot.MeshId> = []
+    for m in move dress_body() { plumage.push(g.add(move m)) }
+    let hood: Vec<bloodshot.MeshId> = []
+    for m in move dress_head() { hood.push(g.add(move m)) }
+    Raven {
+        body: g.add(trunk.mesh), skull: g.add(skull.mesh), plumage, hood
+        flight: g.add(feather(150, 10, 7.0, 0.05, 230.0)), covert: g.add(feather(60, 8, 4.0, 0.07, 90.0))
+        beak: g.add(bill(true)), jaw: g.add(bill(false)), eye: g.add(bloodshot.Mesh3D.sphere(0.0078, 3)), iris: g.add(bloodshot.mesh_torus(0.0043, 0.0015, 48, 12))
+        lid: g.add(bloodshot.mesh_torus(0.0080, 0.0014, 40, 12)), legs: g.add(feet())
+    }
+}
+
+/// Black with a violet sheen at `wet` 0; fresh blood at 1.
+pub fn plume(wet: f32, seed: u64) -> bloodshot.Material3D {
+    let shade = mix(0.8, 1.2, hash(seed))
+    bloodshot.Material3D {
+        albedo: v(0.011, 0.009, 0.016).mul(shade).lerp(v(0.34, 0.0032, 0.0060).mul(shade), wet)
+        roughness: mix(0.40, 0.22, wet)
+        clearcoat: mix(0.45, 1.0, wet), coat_roughness: mix(0.24, 0.05, wet)
+        film_thickness_nm: mix(330.0, 0.0, smooth(0.0, 0.2, wet)), film_ior: 1.5
+    }
+}
+
+/// How wet a feather is that the blood reaches at `at`.
+priv fn wet_at(blood: f32, at: f32) -> f32 { smooth(0.0, 0.14, blood * 1.18 - at) }
+
+priv fn tail_feather(p: Pose, u: f32) -> bloodshot.Transform3D {
+    let from = v(u * 0.018, 0.012 - 0.006 * std.f32.abs(u), -0.150)
+    laid(from, v(u * mix(0.05, 0.62, p.fan), -0.05, -1.0), v(0.25 * u, 1.0, 0.0), 0.235 - 0.05 * u * u, 0.021)
+}
+
+priv fn put(mut s: bloodshot.Scene3D, mesh: bloodshot.MeshId, a: Pose, b: Pose, la: bloodshot.Transform3D,
+            lb: bloodshot.Transform3D, mat: bloodshot.Material3D) {
+    s.moving_instance(mesh, a.root.compose(la), b.root.compose(lb), mat)
+}
+
+/// One feather of the wing: where its quill is, where it points and where it faces, for a left wing.
+@derive(Copy)
+priv struct Vane { at: bloodshot.V3, dir: bloodshot.V3, up: bloodshot.V3 }
+
+/// Joints of the left wing: shoulder, elbow, wrist, end of the hand.
+priv fn joints(p: Pose) -> [bloodshot.V3; 4] {
+    let shoulder = v(0.052, 0.046, 0.085)
+    let z = v(0.0, 0.0, 1.0)
+    let e = shoulder.add(turned(z, p.flap * 0.8, v(0.100, 0.0, -0.075)))
+    let w = e.add(turned(z, p.flap, v(0.145, 0.0, 0.080)))
+    let h = w.add(turned(z, p.hand, v(0.105, 0.0, -0.030)))
+    let open = [shoulder, e, w, h]
+    let shut = [v(0.056, 0.044, 0.085), v(0.076, 0.030, -0.030), v(0.080, 0.008, 0.095), v(0.074, -0.010, 0.020)]
+    let k = p.fold
+    [open[0].lerp(shut[0], k), open[1].lerp(shut[1], k), open[2].lerp(shut[2], k), open[3].lerp(shut[3], k)]
+}
+
+/// `u` runs from the shoulder (-0.5) over the elbow (0) and the wrist (0.5) to the end of the hand (1); `layer` is 0
+/// for flight feathers and counts the rows of coverts over them.
+priv fn vane_at(p: Pose, u: f32, layer: f32) -> Vane {
+    let j = joints(p)
+    let z = v(0.0, 0.0, 1.0)
+    let at = if u < 0.0 { j[0].add(v(-0.022, 0.0, 0.0)).lerp(j[1], u * 2.0 + 1.0) }
+        else if u < 0.5 { j[1].lerp(j[2], u * 2.0) } else { j[2].lerp(j[3], u * 2.0 - 1.0) }
+    let outer = ui.clamp01(u * 2.0 - 1.0)
+    let lean = mix(0.02, 0.30, ui.clamp01(u * 2.0)) + 1.12 * outer
+    let (s, c) = std.f32.sin_cos(lean)
+    let angle = mix(p.flap * mix(0.7, 1.0, ui.clamp01(u + 0.5)), p.hand, ui.clamp01(u * 2.0 - 0.6))
+    let dir = turned(z, angle, v(s, 0.06 * layer + 0.05 * outer, -c))
+    let up = turned(z, angle, v(0.0, 1.0, 0.10))
+    // Folded, the feathers stack from the back down over the flank, and run to the tail.
+    let row = (1.0 - u) / 1.5
+    let round = mix(-0.55, 1.05, row)
+    let (rs, rc) = std.f32.sin_cos(round)
+    let along = mix(-0.012, 0.045, row) + 0.017 * layer
+    let axis = v(0.0, mix(0.004, 0.062, smooth(0.08, 0.20, along)), along)
+    let rest = skin(Trunk {}, axis, v(rc, rs, 0.0)).add(v(rc, rs, 0.0).mul(-0.004))
+    let k = p.fold
+    Vane {
+        at: at.lerp(rest, k)
+        dir: dir.lerp(v(-0.09 * rc, 0.05 - 0.10 * rs, -1.0), k).unit()
+        up: up.lerp(v(rc, rs, 0.10), k).unit()
+    }
+}
+
+priv fn mirrored(m: bloodshot.Transform3D) -> bloodshot.Transform3D {
+    // A mirror turns the frame inside out, so X is flipped back: a feather is the same either way.
+    bloodshot.Transform3D {
+        x: v(-m.x.x, m.x.y, m.x.z).mul(-1.0), y: v(-m.y.x, m.y.y, m.y.z)
+        z: v(-m.z.x, m.z.y, m.z.z), origin: v(-m.origin.x, m.origin.y, m.origin.z)
+    }
+}
+
+priv fn wing_feather(p: Pose, u: f32, layer: f32, len: f32, wide: f32, left: bool) -> bloodshot.Transform3D {
+    let q = vane_at(p, u, layer)
+    let m = laid(q.at.add(q.up.mul(0.004 * layer)), q.dir, q.up, len, wide)
+    if left { m } else { mirrored(m) }
+}
+
+/// Puts the raven in the exposure, from pose `a` at shutter open to `b` at close.
+pub fn show_raven(r: Raven, mut s: bloodshot.Scene3D, a: Pose, b: Pose) {
+    let still = bloodshot.Transform3D {}
+    put(mut s, r.body, a, b, still, still, plume(smooth(0.2, 0.7, a.blood), 1))
+    for i in 0..r.plumage.len() {
+        put(mut s, r.plumage[i], a, b, still, still, plume(wet_at(a.blood, i.to_f32() / BANDS.to_f32()), i))
+    }
+
+    let ha = head_frame(a)
+    let hb = head_frame(b)
+    put(mut s, r.skull, a, b, ha, hb, plume(smooth(0.4, 0.8, a.blood), 2))
+    for i in 0..r.hood.len() {
+        put(mut s, r.hood[i], a, b, ha, hb, plume(wet_at(a.blood, 0.45 + 0.09 * i.to_f32()), i + 40))
+    }
+    let horn = bloodshot.Material3D {
+        albedo: v(0.012, 0.011, 0.013)
+        roughness: 0.34, clearcoat: 0.55, coat_roughness: 0.16
+    }
+    put(mut s, r.beak, a, b, ha, hb, horn)
+    let ja = ha.compose(bloodshot.Transform3D {}.pitch(a.gape))
+    let jb = hb.compose(bloodshot.Transform3D {}.pitch(b.gape))
+    put(mut s, r.jaw, a, b, ja, jb, horn)
+    let iris = v(0.010, 0.004, 0.022).lerp(v(0.24, 0.002, 0.002), a.red_eye)
+    let glow = v(0.05, 0.02, 0.17).lerp(v(0.40, 0.004, 0.004), a.red_eye)
+    for side in [-1.0f32, 1.0f32] {
+        let at = bloodshot.Transform3D.at(v(side * 0.0292, 0.0215, 0.0500))
+        put(mut s, r.eye, a, b, ha.compose(at), hb.compose(at), bloodshot.Material3D {
+            albedo: iris, roughness: 0.10, clearcoat: 1.0, coat_roughness: 0.02
+        })
+        let round = bloodshot.Transform3D.align_y(v(side * 0.0346, 0.0221, 0.0512), v(side, 0.10, 0.22))
+        put(mut s, r.iris, a, b, ha.compose(round), hb.compose(round), bloodshot.Material3D { albedo: iris, roughness: 0.3, emission: glow })
+        let ring = bloodshot.Transform3D.align_y(v(side * 0.0318, 0.0218, 0.0507), v(side, 0.10, 0.22))
+        put(mut s, r.lid, a, b, ha.compose(ring), hb.compose(ring), horn)
+    }
+    if a.stand is .Some(p) { s.instance(r.legs, bloodshot.Transform3D.at(p), horn) }
+
+    for i in 0..12u64 {
+        let u = i.to_f32() / 11.0 * 2.0 - 1.0
+        put(mut s, r.flight, a, b, tail_feather(a, u), tail_feather(b, u), plume(wet_at(a.blood, 0.80 + 0.12 * hash(i)), i + 60))
+    }
+    for left in [true, false] {
+        let k: u64 = if left { 0 } else { 500 }
+        // Under coverts first, then the flight feathers, then three rows over them.
+        for i in 0..30u64 {
+            let u = i.to_f32() / 29.0 * 1.5 - 0.5
+            let outer = ui.clamp01(u * 2.0 - 1.0)
+            let long = mix(mix(0.135, 0.185, ui.clamp01(u * 2.0 + 1.0)), 0.315, smooth(0.0, 0.7, outer)) * (1.0 - 0.16 * smooth(0.75, 1.0, outer))
+            let wide = mix(0.027, 0.018, outer)
+            put(mut s, r.flight, a, b, wing_feather(a, u, 0.0, long, wide, left), wing_feather(b, u, 0.0, long, wide, left)
+                plume(wet_at(a.blood, 0.42 + 0.30 * u + 0.08 * hash(i + k)), i + 80 + k))
+        }
+        for row in 1..=4u64 {
+            let count = 28 + row * 6
+            for i in 0..count {
+                let u = i.to_f32() / (count - 1).to_f32() * 1.5 - 0.5
+                let len = mix(0.120, 0.036, (row - 1).to_f32() / 3.0) * mix(0.92, 1.08, hash(i + row * 31)) * mix(1.0, 1.15, a.fold)
+                let wide = mix(0.019, 0.011, (row - 1).to_f32() / 3.0)
+                let layer = row.to_f32()
+                put(mut s, r.covert, a, b, wing_feather(a, u, layer, len, wide, left), wing_feather(b, u, layer, len, wide, left)
+                    plume(wet_at(a.blood, 0.30 + 0.30 * u + 0.08 * hash(i + k + row)), i + row * 50 + k))
+            }
+        }
+    }
+}
+
+pub fn head_frame(p: Pose) -> bloodshot.Transform3D {
+    let f = bloodshot.Transform3D {}.yaw(p.yaw).pitch(p.nod).rotated_about(v(0.0, 0.0, 1.0), p.tilt)
+    bloodshot.Transform3D { origin: NECK, ..f }
+}
+
+/// A point on the breast feathers, `way` metres below the wound.
+pub fn breast(way: f32) -> bloodshot.V3 {
+    let a = std.f32.atan2(WOUND.x, 0.035 + way * 0.9) + 0.12 * std.f32.sin(way * 60.0) * way * 12.0
+    let (s, c) = std.f32.sin_cos(a)
+    let z = 0.150 - way * 0.75
+    let axis = v(0.0, mix(0.004, 0.062, smooth(0.08, 0.20, z)), z)
+    let dir = v(s, -c, 0.0)
+    skin(Trunk {}, axis, dir).add(dir.mul(0.0105))
+}
+pub fn breast_normal(way: f32) -> bloodshot.V3 { slope(Trunk {}, breast(way)) }

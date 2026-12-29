@@ -1,0 +1,11 @@
+Workspace {
+    members: ["app", "core", "feed"]
+    toolchain: "0.0.26"
+    grants: [
+        Grant { via: ["nostr.client", "schedule"], caps: [.Clock] }
+        Grant { via: ["nostr.client", "tls"], caps: [.Fs] }
+        Grant { via: ["nostr.client", "wsocket"], caps: [.Clock, .Fs, .Net, .Random] }
+        Grant { via: ["nostr.client", "wsocket", "tls.io"], caps: [.Fs, .Net] }
+        Grant { via: ["nostr.client", "wsocket", "tls12"], caps: [.Clock, .Fs, .Net, .Random] }
+    ]
+}

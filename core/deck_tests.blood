@@ -1,0 +1,76 @@
+namespace bloody.core
+
+priv fn deck_of(n: u64) -> Deck {
+    let columns: Vec<Column> = []
+    for i in 0..n { columns.push(Column { title: "c${i}", notes: [] }) }
+    Deck { name: "Home", columns }
+}
+
+test "a narrow window still shows one column" {
+    assert columns_fitting(100.0) == 1
+    assert columns_fitting(639.0) == 1
+    assert columns_fitting(640.0) == 2
+    assert columns_fitting(1300.0) == 4
+}
+
+test "moving past the edge brings the column on screen" {
+    let d = deck_of(6)
+    d.show(3, 3)
+    assert d.focus == 3 && d.first == 1
+    d.show(2, 3)
+    assert d.focus == 2 && d.first == 1
+    d.show(0, 3)
+    assert d.focus == 0 && d.first == 0
+}
+
+test "moving stops at the last column" {
+    let d = deck_of(2)
+    d.show(9, 1)
+    assert d.focus == 1 && d.first == 1
+}
+
+test "an empty deck stays put" {
+    let d = deck_of(0)
+    d.show(4, 2)
+    assert d.focus == 0 && d.first == 0
+}
+
+priv fn note(id: str, at: u64) -> Note {
+    Note { id: id.clone(), key: "k${id}", author: "k${id}", at, text: "text" }
+}
+
+test "notes are kept newest first, each once" {
+    let d = deck_of(1)
+    for (id, at) in [("a", 10u64), ("c", 30u64), ("b", 20u64), ("c", 30u64)] { d.add(0, note(id, at)) }
+    assert d.columns[0].notes.len() == 3
+    assert d.columns[0].notes[0].id == "c" && d.columns[0].notes[1].id == "b" && d.columns[0].notes[2].id == "a"
+}
+
+test "a full column drops its oldest note" {
+    let d = deck_of(1)
+    for i in 0..COLUMN_NOTES + 5 { d.add(0, note("n${i}", 100 + i)) }
+    assert d.columns[0].notes.len() == COLUMN_NOTES
+    d.add(0, note("old", 1))
+    assert d.columns[0].notes.len() == COLUMN_NOTES
+    assert d.columns[0].notes[COLUMN_NOTES - 1].id == "n5"
+}
+
+test "a name reaches the cards there are and those to come" {
+    let d = deck_of(2)
+    d.add(0, note("a", 1))
+    d.name_author("ka", "Ada")
+    d.add(1, note("a", 1))
+    assert d.columns[0].notes[0].author == "Ada" && d.columns[1].notes[0].author == "Ada"
+}
+
+test "a column that is not there takes nothing" {
+    let d = deck_of(1)
+    d.add(7, note("a", 1))
+    d.set_status(7, "x")
+    assert d.columns[0].notes.is_empty() && d.columns[0].status.is_empty()
+}
+
+test "ages are short" {
+    assert age(100, 100) == "now" && age(200, 100) == "now"
+    assert age(0, 300) == "5m" && age(0, 7200) == "2h" && age(0, 200_000) == "2d"
+}

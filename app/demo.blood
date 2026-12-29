@@ -1,0 +1,60 @@
+/// The window with made-up notes, for pictures: `blood run bloody.demo.main`. It asks no relay.
+namespace bloody.demo
+
+priv const NOTES: [(u64, str, u64, str); 32] = [
+    (0, "Lenore", 40, "First note from a client written in Blood. The raven approves. #nostr")
+    (0, "Midnight Dreary", 180, "Four columns, one window, no browser anywhere. This is how I want to read #nostr.")
+    (0, "Pallas", 420, "Your keys, your relays, your deck.")
+    (0, "Annabel", 900, "Porting a client one column at a time. Today: hashtags and names. #nostr")
+    (0, "Night's Shore", 1500, "Quoth the relay: EOSE.")
+    (1, "Tell-Tale", 70, "It beats under the floorboards every ten minutes. #bitcoin")
+    (1, "Amontillado", 300, "For the love of God, run your own node. #bitcoin")
+    (1, "Usher", 660, "The house fell. The chain did not. #bitcoin")
+    (1, "Ligeia", 1260, "Stacking sats by candlelight.\n\n#bitcoin")
+    (1, "Red Death", 2100, "No masks at this party, only keys.")
+    (2, "Pluto the Cat", 120, "Hello #introductions! Black cat, one eye, many opinions.")
+    (2, "Berenice", 540, "New here. I like old books, ruined abbeys and open protocols. #introductions")
+    (2, "Dupin", 1080, "Detective, retired. Ask me about letters hidden in plain sight.\n\n#introductions")
+    (2, "Hop-Frog", 1800, "Somebody said there would be no algorithm here. I am staying. #introductions")
+    (2, "Arthur Pym", 3000, "Hello from very far south.")
+    (3, "Eleonora", 90, "Which column do you read first in the morning? #asknostr")
+    (3, "Valdemar", 480, "Is there a client that still works when I am mostly dead? #asknostr")
+    (3, "Morella", 840, "What do you keep on your second deck? #asknostr")
+    (3, "Metzengerstein", 1440, "Best relay for horse people? Asking for a friend. #asknostr")
+    (3, "Fortunato", 2400, "Has anyone seen the cellar key? #asknostr")
+    (0, "Israfel", 2700, "Relays are like rooms in an old house. Keep a few doors open. #nostr")
+    (0, "Ulalume", 4200, "October, a dim lake, and a very fast timeline.")
+    (0, "Helen", 5400, "Signed, sealed, and nobody can take it down. #nostr")
+    (1, "Roderick", 3000, "Heard a noise in the vault. It was only a new block. #bitcoin")
+    (1, "Prospero", 4500, "Thousand rooms, seven colours, one ledger.")
+    (1, "Montresor", 6000, "Nobody attacks me with impunity, or with 51 percent. #bitcoin")
+    (2, "Madeline", 3900, "Back again. Long story. #introductions")
+    (2, "William Wilson", 5100, "There are two of us with this name. Check the key. #introductions")
+    (2, "Psyche", 6600, "Hello! I am mostly here for the poems.")
+    (3, "Egaeus", 3300, "Do you follow hashtags or people? #asknostr")
+    (3, "Legrand", 4800, "How do you find good long reads? I found gold once, so I am patient. #asknostr")
+    (3, "Monos", 6300, "Una, are you on this relay too? #asknostr")
+]
+
+priv fn demo_deck() -> bloody.core.Deck {
+    let deck = bloody.core.Deck {
+        name: "Home"
+        columns: [bloody.core.Column { title: title.clone() } for title in ["#nostr", "#bitcoin", "#introductions", "#asknostr"]]
+    }
+    for i in 0..NOTES.len() {
+        let (column, author, ago, text) = NOTES[i]
+        deck.add(column, bloody.core.Note { id: "demo${i}", key: "demo${i}", author: author.clone(), at: 1_000_000 - ago, text: text.clone() })
+    }
+    deck
+}
+
+priv fn stay(mut s: bloody.State, move msg: bloody.Msg, move cmds: ui.Cmds<bloody.Msg>) -> ui.Cmds<bloody.Msg> {
+    bloody.on(mut s, msg)
+    move cmds
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost } {
+        ui.run("Bloody Nevermore", 1300.0, 772.0, bloody.State { deck: demo_deck(), now: 1_000_000 }, bloody.draw, stay)
+    }
+}
