@@ -15,7 +15,8 @@
 - It cannot sign in, sign or publish yet.
 - It hides repeated texts, hashtag stuffing, and all but the newest five notes of an author in a column. There is no web
   of trust yet, so spam and abuse still get through.
-- No pictures, and emoji, Chinese, Japanese and Korean show as boxes for now.
+- Pictures load when you click them, never before: loading one shows its site your address.
+- Emoji, Chinese, Japanese and Korean show as boxes for now.
 - Tried on Linux only.
 - Blood is young. Its TLS and cryptography, and those of the Nostr library used here, are unaudited.
 
@@ -32,7 +33,7 @@ blood test
 blood run bloody.main
 ```
 
-Left and Right move between columns. `blood run bloody.demo.main` opens the same window with the made-up notes and
+Left and Right move between columns. Links open in your browser, through `xdg-open`. `blood run bloody.demo.main` opens the same window with the made-up notes and
 asks no relay.
 
 For a picture without a window, which waits 8 seconds for the relays first:

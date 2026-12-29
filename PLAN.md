@@ -12,7 +12,7 @@ Nevermore is about 55,000 lines of Rust, 15,000 of QML and 9,300 of Kotlin.
 |---|---|---|
 | Events, NIPs, relays, NIP-46, NIP-47, NIP-77, Blossom, proof of work | [bloodstr](https://github.com/nostr-net/bloodstr) (MIT) | On 0.0.26: 1547 offline tests pass, and 10 wallet tests do not compile (`pkg/nostr/client/wallet/live.blood:183`, `cannot_mutate_immutable_borrow`; it is written for 0.0.25). Not fixed here. Began as a port of rust-nostr, which Nevermore uses. Unaudited, first commit 2026-12-28 |
 | Windows, layout, text, controls | `ui` | Renders on Linux here |
-| Pictures (JPEG, PNG, GIF, WebP) | `image` | From its README |
+| Pictures (JPEG, PNG, GIF, WebP) | `image`, `http` | JPEG and PNG shown here; the others from its README |
 | SQLite | `bsqlite` | From its README; no encryption |
 | Markdown, regex, MCP | `md`, `regex`, `mcp` | Not looked at |
 
@@ -38,7 +38,8 @@ Each as its own package, so other Blood programs can use it. Blood takes no outs
 
 1. **Deck.** Columns, focus, Gothic colours. *Works.*
 2. **Reading.** bloodstr client, profiles, a public feed. No account, nothing signed.
-   *Started: hashtag columns, names, links, mentions, and the cheap spam rules of nm-trust. To do: pictures, quoted notes, threads, choosing columns.*
+   *Started: hashtag columns, names, links, mentions, pictures on request, and the cheap
+   spam rules of nm-trust. To do: quoted notes, threads, choosing columns, moving GIFs.*
 3. **Store.** Columns paint from disk first.
 4. **Sign-in.** NIP-46 only, as in Nevermore: no nsec, ever. Needs the Secret Service package.
 5. **Writing.** Notes, replies (kind 1111 only), reactions, reposts. Every signature shown first.

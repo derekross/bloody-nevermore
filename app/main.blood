@@ -8,7 +8,19 @@ pub enum Msg {
     Tick
     /// Show an address in the browser.
     Open { url: str }
+    /// Fetch a picture and put it on the card.
+    Show { url: str }
 }
+
+/// A picture somebody asked for. Nothing is fetched unasked: the site would learn who reads the note.
+pub enum Picture {
+    Coming
+    Here { image: ui.ImageId, w: f32, h: f32 }
+    Failed(str)
+}
+
+/// The most pictures kept. The one asked for first goes first.
+priv const PICTURES: u64 = 24
 
 pub struct State {
     pub deck: bloody.core.Deck
@@ -16,6 +28,11 @@ pub struct State {
     pub now: u64 = 0
     /// Addresses on their way to the browser.
     pub opening: Vec<str> = []
+    pub pictures: std.BTreeMap<str, Picture> = std.BTreeMap.new()
+    /// Addresses of [[State.pictures]], oldest first.
+    pub shown: Vec<str> = []
+    /// Pictures still to be asked for.
+    pub wanted: Vec<str> = []
 }
 
 /// `ui` cannot be woken from another task, so the window looks for news this often.
@@ -44,15 +61,15 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             v.text("where", "${s.deck.focus + 1} of ${s.deck.columns.len()}", muted)
         }
         v.row("columns", ui.Box { h: .Fill }) { mut v =>
-            for i in s.deck.first..end { draw_column(s.deck.columns[i], i, i == s.deck.focus, s.now, mut v) }
+            for i in s.deck.first..end { draw_column(s, i, mut v) }
         }
     }
     v.key(ui.KeyIn.Right, ui.Mods {}, .Next { fitting })
     v.key(ui.KeyIn.Left, ui.Mods {}, .Prev { fitting })
 }
 
-priv fn draw_column(c: bloody.core.Column, i: u64, focused: bool, now: u64, mut v: ui.View<Msg>) {
-    let edge = if focused { ACCENT } else { LINE }
+priv fn draw_column(s: State, i: u64, mut v: ui.View<Msg>) {
+    let edge = if i == s.deck.focus { ACCENT } else { LINE }
     let frame = v.style(ui.Style { border_w: 1.0, border: .Some(ui.Color.from_rgb(edge, 1.0)), clip_children: true })
     let head = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(RAISED, 1.0)), pad: ui.Insets.xy(14.0, 10.0) })
     let title = v.style(ui.Style { color: .Some(ui.Color.from_rgb(TEXT, 1.0)), font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD) })
@@ -63,25 +80,25 @@ priv fn draw_column(c: bloody.core.Column, i: u64, focused: bool, now: u64, mut 
     let link = v.style(ui.Style { color: .Some(ui.Color.from_rgb(LINK, 1.0)), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
     v.col_ix(i, ui.Box { h: .Fill, style: frame }) { mut v =>
         v.row("head", ui.Box { style: head, align: .Center }) { mut v =>
-            v.text("title", c.title, title)
-            if c.hidden > 0 { v.space(); v.text("hidden", "${c.hidden} hidden", when) }
+            v.text("title", s.deck.columns[i].title, title)
+            if s.deck.columns[i].hidden > 0 { v.space(); v.text("hidden", "${s.deck.columns[i].hidden} hidden", when) }
         }
-        if !c.status.is_empty() { v.row("status", ui.Box { style: card }) { mut v => v.text("why", c.status, when) } }
+        if !s.deck.columns[i].status.is_empty() { v.row("status", ui.Box { style: card }) { mut v => v.text("why", s.deck.columns[i].status, when) } }
         v.scroll("notes", ui.Box { h: .Fill }) { mut v =>
-            for n in 0..c.notes.len() {
+            for n in 0..s.deck.columns[i].notes.len() {
                 v.col_ix(n, ui.Box { style: card, gap: 6.0 }) { mut v =>
                     v.row("by", ui.Box { align: .Center }) { mut v =>
-                        v.text("author", c.notes[n].author, who)
+                        v.text("author", s.deck.columns[i].notes[n].author, who)
                         v.space()
-                        v.text("when", bloody.core.age(c.notes[n].at, now), when)
+                        v.text("when", bloody.core.age(s.deck.columns[i].notes[n].at, s.now), when)
                     }
-                    for b in 0..c.notes[n].blocks.len() {
+                    for b in 0..s.deck.columns[i].notes[n].blocks.len() {
                         v.col_ix(b, ui.Box {}) { mut v =>
-                            match c.notes[n].blocks[b] {
+                            match s.deck.columns[i].notes[n].blocks[b] {
                                 .Text(text) => v.text("text", text, body)
                                 .Quote => v.text("quote", "Quotes another note", when)
                                 .Link { url, label } => draw_link(mut v, label, url, link)
-                                .Picture { url, label } => draw_link(mut v, "Picture on $label", url, link)
+                                .Picture { url, label } => draw_picture(mut v, s, url, label, link, when)
                             }
                         }
                     }
@@ -98,6 +115,39 @@ priv fn draw_link(mut v: ui.View<Msg>, label: str, url: str, style: ui.StyleId) 
     }
 }
 
+priv fn draw_picture(mut v: ui.View<Msg>, s: State, url: str, label: str, link: ui.StyleId, muted: ui.StyleId) {
+    let .Some(picture) = s.pictures.get_view(url) else {
+        v.row("ask", ui.Box { w: .Hug }) { mut v =>
+            v.text("label", "Show picture from $label", link)
+            v.on_click(.Show { url: url.clone() })
+        }
+        return
+    }
+    match picture {
+        .Coming => v.text("coming", "Loading the picture...", muted)
+        .Failed(why) => {
+            v.text("why", why, muted)
+            draw_link(mut v, "Open it in the browser", url, link)
+        }
+        .Here { image, w, h } => {
+            let (wide, tall) = fit(w, h)
+            v.col("picture", ui.Box.fixed(wide, tall)) { mut v =>
+                v.image("image", ui.Size { w: wide, h: tall }, image)
+                v.on_click(.Open { url: url.clone() })
+            }
+        }
+    }
+}
+
+/// The size of a picture on a card: as wide as the text, but no taller than 360 points, and never blown up.
+pub fn fit(w: f32, h: f32) -> (f32, f32) {
+    let k: f32 = 1.0
+    let widest = bloody.core.COLUMN_W - 30.0
+    if w * k > widest { k = widest / w }
+    if h * k > 360.0 { k = 360.0 / h }
+    (w * k, h * k)
+}
+
 /// Everything but [[Msg.Tick]], which needs the inbox and the clock.
 pub fn on(mut s: State, msg: Msg) {
     match msg {
@@ -105,6 +155,11 @@ pub fn on(mut s: State, msg: Msg) {
         .Prev { fitting } => if s.deck.focus > 0 { s.deck.show(s.deck.focus - 1, fitting) }
         .Tick => {}
         .Open { url } => if bloody.core.can_open(url) { s.opening.push(url.clone()) }
+        .Show { url } => if !s.pictures.contains(url) {
+            let _ = s.pictures.insert(url.clone(), .Coming)
+            s.shown.push(url.clone())
+            s.wanted.push(url.clone())
+        }
     }
 }
 
@@ -119,32 +174,85 @@ priv fn empty_deck(sources: Vec<bloody.feed.Source>) -> bloody.core.Deck {
     }
 }
 
+/// What the window and the tasks beside it hand each other.
+pub struct Desk {
+    pub news: std.sync.Mutex<Vec<bloody.feed.News>>
+    pub links: std.sync.Mutex<Vec<str>>
+    pub wanted: std.sync.Mutex<Vec<str>>
+    pub pictures: std.sync.Mutex<Vec<bloody.media.Loaded>>
+}
+
+priv fn clear(move desk: Desk) {
+    let Desk { news, links, wanted, pictures } = move desk
+    let _ = news.into_inner()
+    let _ = links.into_inner()
+    let _ = wanted.into_inner()
+    let _ = pictures.into_inner()
+}
+
+/// Takes the news in, and passes on what was clicked.
+priv fn pass_on(mut s: State, desk: Desk) needs { std.sys.Clock } {
+    bloody.feed.collect(mut s.deck, desk.news)
+    s.now = bloody.feed.unix_now()
+    if !s.opening.is_empty() {
+        let asked = std.mem.take(mut s.opening)
+        desk.links.with { mut list => for url in asked { list.push(url.clone()) } }
+    }
+    if !s.wanted.is_empty() {
+        let asked = std.mem.take(mut s.wanted)
+        desk.wanted.with { mut list => for url in asked { list.push(url.clone()) } }
+    }
+}
+
+/// Gives the window the pictures that have arrived, and takes back the oldest past [[PICTURES]].
+priv fn hang(mut s: State, mut window: ui.Window, desk: Desk) needs { ui.WindowHost } {
+    let arrived: Vec<bloody.media.Loaded> = desk.pictures.with { mut list => std.mem.take(mut list) }
+    for item in arrived {
+        match item {
+            .Failed { url, why } => { let _ = s.pictures.insert(url.clone(), .Failed(why.clone())) }
+            .Ready { url, w, h, rgba } => {
+                let image = window.upload_image(rgba.view_of(), w.to_u64(), h.to_u64())
+                let _ = if image.is_none() { s.pictures.insert(url.clone(), .Failed("The picture cannot be shown")) }
+                    else { s.pictures.insert(url.clone(), .Here { image, w: w.to_f32(), h: h.to_f32() }) }
+            }
+        }
+    }
+    while s.shown.len() > PICTURES {
+        let url = s.shown.remove(0) catch { std.NotFound {} => return }
+        if s.pictures.remove(url) is .Some(.Here { image, .. }) { window.release_image(image) }
+    }
+}
+
 /// Shows the deck until its window is closed. Gives 2 if no window could be opened.
-priv fn show(move state: State, inbox: std.sync.Mutex<Vec<bloody.feed.News>>, links: std.sync.Mutex<Vec<str>>) -> u8 needs { ui.WindowHost, std.sys.Clock } {
+///
+/// This is `ui`'s own loop written out, since pictures can only be given to the window between two frames.
+priv fn show(move state: State, desk: Desk) -> u8 needs { ui.WindowHost, std.sys.Clock } {
     let window = ui.Window.open(1280.0, 800.0, "Bloody Nevermore", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !window.is_open() { return 2 }
     defer window.close()
-    // The loop's callbacks cannot ask the clock service, so they count from here.
-    let opened = bloody.feed.unix_now()
-    let started = std.perf.now_ns()
     let session = ui.Session.open<Msg>(256, 1280.0, 800.0)
     let first = session.take_cmds()
     first.after(std.time.millis(TICK_MS), .Tick)
     session.queue_cmds(move first)
     // The loop only runs what is queued while it handles an event, so start the timer here.
     let _ = session.next_send(0)
-    window.run_with(mut session.scene, mut state, 16, draw) { mut s, move msg, move cmds =>
-        if msg == .Tick {
-            bloody.feed.collect(mut s.deck, inbox)
-            s.now = opened + (std.perf.now_ns() - started) / 1_000_000_000
-            cmds.after(std.time.millis(TICK_MS), .Tick)
+    let events: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
+    let text = ui.OutlineText { advance: 8.5 }
+    let open = true
+    while open {
+        pass_on(mut state, desk)
+        hang(mut state, mut window, desk)
+        open = {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut events, 0, 32)
+            window.poll_inputs_with(16, mut into, mut session.scene, mut state, text, draw) { mut s, move msg, move cmds =>
+                if msg == .Tick { cmds.after(std.time.millis(TICK_MS), .Tick) }
+                on(mut s, msg)
+                move cmds
+            }
         }
-        on(mut s, msg)
-        if !s.opening.is_empty() {
-            let asked = std.mem.take(mut s.opening)
-            links.with { mut list => for url in asked { list.push(url.clone()) } }
-        }
-        move cmds
+        if !open { break }
+        let kind = session.scene.step_host_with(state, mut window, draw)
+        if !(kind is ui.engine.FrameKind.Idle) { let _ = window.present(mut session.scene, kind, session.scene.wants_frame()) }
     }
     0
 }
@@ -176,23 +284,22 @@ priv fn settle_seconds() -> i64 needs { std.sys.Env } {
 pub fn main() -> u8 fails { nostr.client.Error } {
     provide { std.sys.Host, std.tasks.PoolTasks, nostr.client.Defaults, ui.WindowHost } {
         let columns = sources()
-        let inbox: std.sync.Mutex<Vec<bloody.feed.News>> = std.sync.Mutex.new([])
-        defer { let _ = inbox.into_inner() }
-        let links: std.sync.Mutex<Vec<str>> = std.sync.Mutex.new([])
-        defer { let _ = links.into_inner() }
+        let desk = Desk { news: std.sync.Mutex.new([]), links: std.sync.Mutex.new([]), wanted: std.sync.Mutex.new([]), pictures: std.sync.Mutex.new([]) }
+        defer clear(move desk)
         let stop = std.sync.Atomic.new(false)
         nostr.client.run(relays: bloody.feed.RELAYS) { client =>
-            provide { nostr.client.Live(client) } {
+            provide { nostr.client.Live(client), http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
                 scope {
                     let followers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear()
                     for i in 0..columns.len() {
-                        followers.push_linear(fork { bloody.feed.follow(i, columns[i], inbox, stop) })
+                        followers.push_linear(fork { bloody.feed.follow(i, columns[i], desk.news, stop) })
                     }
-                    followers.push_linear(fork { follow_links(links, stop) })
+                    followers.push_linear(fork { follow_links(desk.links, stop) })
+                    followers.push_linear(fork { bloody.media.follow(desk.wanted, desk.pictures, stop) })
                     let state = State { deck: empty_deck(columns), now: bloody.feed.unix_now() }
                     std.sys.Clock.sleep(std.time.seconds(settle_seconds()))
-                    bloody.feed.collect(mut state.deck, inbox)
-                    let code = show(move state, inbox, links)
+                    bloody.feed.collect(mut state.deck, desk.news)
+                    let code = show(move state, desk)
                     stop.store(true, .Release)
                     followers.drain_with { move f => f.join_ok() }
                     code

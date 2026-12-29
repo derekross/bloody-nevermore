@@ -1,0 +1,67 @@
+/// Pictures from the web. They come from strangers, so everything about them is bounded.
+namespace bloody.media
+
+/// The most bytes a picture may have.
+pub const MOST_BYTES: u64 = 8 * 1024 * 1024
+/// The most pixels one may unpack to.
+pub const MOST_PIXELS: u64 = 40_000_000
+/// The longest side kept: twice the width of a column, for dense screens.
+pub const EDGE: u32 = 640
+
+pub enum Loaded {
+    Ready { url: str, w: u32, h: u32, rgba: Vec<u8> }
+    Failed { url: str, why: str }
+}
+
+/// Downloads and unpacks `url`. Only https, and never from an address in the home network.
+pub fn load(url: str) -> Loaded needs { http.Client } {
+    let req = http.ClientRequest.get(url)
+        .with_timeout(http.ClientTimeout { total_ms: 20_000 })
+        .with_max_response_bytes(MOST_BYTES)
+    let reply = try {
+        http.execute_with_redirects(req, http.RedirectConfig { max_redirects: 3 })?.filter_status_ok()?
+    } catch { e => return .Failed { url: url.clone(), why: explain(e) } }
+    let small = try { shrink(reply.body)? } catch { e => return .Failed { url: url.clone(), why: unreadable(e) } }
+    .Ready { url: url.clone(), w: small.w, h: small.h, rgba: small.pixels.clone() }
+}
+
+/// Unpacks a picture to RGBA, no longer than [[EDGE]] on either side.
+pub fn shrink(bytes: [u8]) -> image.Image fails { image.Error } {
+    let whole = image.decode(bytes, image.Caps { max_pixels: MOST_PIXELS })?
+    let long = if whole.w > whole.h { whole.w } else { whole.h }
+    if long <= EDGE { return whole }
+    let (w, h) = (scaled(whole.w, long), scaled(whole.h, long))
+    image.resize(whole, w, h)?
+}
+
+priv fn scaled(side: u32, long: u32) -> u32 {
+    let n = (side.to_u64() * EDGE.to_u64() / long.to_u64()).to_u32()
+    if n == 0 { 1 } else { n }
+}
+
+priv fn explain(e: http.ClientError) -> str {
+    match e {
+        .Response { status, kind, .. } => if kind is .BodyTooLarge { .. } { "The picture is too big" } else { "The site answered $status" }
+        .Request { .. } => "The site cannot be reached"
+    }
+}
+
+priv fn unreadable(e: image.Error) -> str {
+    match e {
+        .PixelLimit { .. } => "The picture is too big"
+        _ => "This kind of picture cannot be read"
+    }
+}
+
+/// Loads what is asked for until `stop` is set, one picture at a time.
+pub fn follow(wanted: std.sync.Mutex<Vec<str>>, done: std.sync.Mutex<Vec<Loaded>>, stop: std.sync.Atomic<bool>) needs { http.Client, std.sys.Clock } {
+    while !stop.load(.Acquire) {
+        let urls: Vec<str> = wanted.with { mut list => std.mem.take(mut list) }
+        for url in urls {
+            if stop.load(.Acquire) { return }
+            let got = load(url)
+            done.with { mut list => list.push(move got) }
+        }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}

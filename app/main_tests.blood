@@ -9,6 +9,22 @@ test "only web pages go to the browser" {
     assert s.opening.len() == 1 && s.opening[0] == "https://example.com/"
 }
 
+test "a picture is asked for once" {
+    let s = state()
+    on(mut s, .Show { url: "https://x.example/a.png" })
+    on(mut s, .Show { url: "https://x.example/a.png" })
+    assert s.wanted.len() == 1 && s.shown.len() == 1
+    assert s.pictures.get_view("https://x.example/a.png") is .Some(.Coming)
+}
+
+test "pictures fit the column and are never blown up" {
+    assert fit(100.0, 50.0) == (100.0, 50.0)
+    let (w, h) = fit(640.0, 320.0)
+    assert w == bloody.core.COLUMN_W - 30.0 && h == w / 2.0
+    let (_, tall) = fit(300.0, 3000.0)
+    assert tall < 360.1
+}
+
 test "a clicked address reaches the desktop's opener as it is" {
     provide { std.sys.Host } {
         // Only checks that a program starts and is waited for: xdg-open itself is not run.

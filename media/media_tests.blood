@@ -1,0 +1,23 @@
+namespace bloody.media
+
+priv fn png(w: u32, h: u32) -> Vec<u8> fails { image.Error } {
+    image.png_encode(image.Image { w, h, pixels: Vec.filled(w.to_u64() * h.to_u64() * 4, 200u8) })?
+}
+
+test "a wide picture is made small, a small one is left alone" {
+    let wide = shrink(png(1600, 400)?)?
+    assert wide.w == 640 && wide.h == 160 && wide.pixels.len() == 640 * 160 * 4
+    let thin = shrink(png(2000, 1)?)?
+    assert thin.w == 640 && thin.h == 1
+    let small = shrink(png(30, 20)?)?
+    assert small.w == 30 && small.h == 20
+}
+
+test "junk and errors are told apart" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_get("/junk.png", 200, "not a picture")
+        http.ClientStubCtrl.on_get("/gone.png", 404, "")
+        assert load("https://x.example/junk.png") is .Failed { why, .. } && why == "This kind of picture cannot be read"
+        assert load("https://x.example/gone.png") is .Failed { why, .. } && why == "The site answered 404"
+    }
+}
