@@ -199,7 +199,7 @@ priv fn title_scene(f: Film, t: f32, mut stage: bloodshot.Stage) {
 
 priv fn film(wav: Option<str>) -> bloodshot.Scene<Film> needs { std.sys.Fs, bloodshot.TextHost } fails { bloodshot.Error } {
     let g = bloodshot.Geometry3D {}
-    if !bloodshot.register_font_file("$FOLDER/PirataOne-Regular.ttf", GOTHIC) { fail bloodshot.err(bloodshot.ErrorKind.Io, "the title font is missing") }
+    if !bloodshot.register_font_file("$FOLDER/BloodyTitle-Regular.ttf", GOTHIC) { fail bloodshot.err(bloodshot.ErrorKind.Io, "the title font is missing") }
     let picture = try { std.sys.Fs.read("$FOLDER/columns.png")? } catch { _ => fail bloodshot.err(bloodshot.ErrorKind.Io, "columns.png is missing") }
     let rig = Film {
         raven: build_raven(mut g)?, chapel: build_chapel(mut g)?, gore: build_gore(mut g, picture)?, title: build_title(mut g)?
@@ -218,7 +218,7 @@ priv fn film(wav: Option<str>) -> bloodshot.Scene<Film> needs { std.sys.Fs, bloo
     bloodshot.Scene<Film> {
         title: "Rewritten", duration_ns: bloodshot.ms(LONG_MS), rig: move rig, geometry: move g
         spec: bloodshot.CanvasSpec { fps: bloodshot.Fps(24u32), ..bloodshot.CanvasSpec.hd1080p60() }, tl: seq.compile_timeline()?, audio: clips
-        fonts: [bloodshot.FontSpec { slot: GOTHIC, spec: "$FOLDER/PirataOne-Regular.ttf" }]
+        fonts: [bloodshot.FontSpec { slot: GOTHIC, spec: "$FOLDER/BloodyTitle-Regular.ttf" }]
     }
 }
 

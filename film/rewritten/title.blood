@@ -58,7 +58,7 @@ priv fn spread(ink: [f32], want_ink: bool) -> Vec<f32> {
 
 pub fn build_title(mut g: bloodshot.Geometry3D) -> Title needs { bloodshot.TextHost } fails { bloodshot.Error } {
     let img = bloodshot.rasterize_text(TW.to_u32(), TH.to_u32(), "Bloody Nevermore", bloodshot.TextRasterOptions {
-        size_px: 230.0, face: GOTHIC, align: .Center, tracking_em: 0.015, x_px: TW.to_f32() * 0.5, y_px: 10.0
+        size_px: 215.0, face: GOTHIC, align: .Center, tracking_em: 0.015, x_px: TW.to_f32() * 0.5, y_px: 18.0
         color: bloodshot.Rgba2D { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
     })?
     let ink = img.a
